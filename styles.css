@@ -1,0 +1,7 @@
+.vision-paste-prompt {
+  width: 100%;
+  min-height: 12em;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-small);
+  resize: vertical;
+}
