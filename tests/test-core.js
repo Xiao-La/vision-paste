@@ -138,6 +138,22 @@ eq(VP.unwrapTex('$b$', true), { tex: 'b', display: false }, 'unwrap $ $');
 eq(VP.unwrapTex('c', true), { tex: 'c', display: true }, 'bare tex keeps the hint');
 eq([VP.looksLikeMarkdown('## 标题'), VP.looksLikeMarkdown('普通句子。'), VP.looksLikeMarkdown('用 \\(x\\)')], [true, false, true], 'looksLikeMarkdown');
 
+// ---- Figure Suite ----
+const G = VP.normalizeFigureSource;
+eq(G('Here is the figure:\n```\ntree\n  5\n    3\n    8\n```\nHope it helps.'), 'tree\n  5\n    3\n    8', 'fence and prose dropped');
+eq(G('<think>array?</think>Sure.\narray A\n  1 2 3   \n\n\n\ngraph\n  a -> b'), 'array A\n  1 2 3\n\ngraph\n  a -> b', 'prose before the first block dropped, blank lines collapsed');
+eq(G('I cannot see a figure.'), '', 'no figure source');
+eq(VP.figurePrompt('', 'REF').endsWith('# Figure Suite syntax reference\n\nREF'), true, 'reference appended');
+eq(VP.figurePrompt('', 'REF').startsWith(VP.FIGURE_PROMPT), true, 'default instruction');
+eq(VP.figureRetryPrompt('I', 'R', 'tree\n  x', [{ line: 2, msg: 'bad' }]).includes('Line 2: bad'), true, 'retry lists the problems');
+eq(VP.DEFAULT_SETTINGS.figurePrompt, VP.FIGURE_PROMPT, 'figure prompt setting');
+const img = { base64: 'AA', mime: 'image/png' };
+const thinkA = JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, format: 'anthropic', baseUrl: 'u', model: 'm' }, img, 'p', { think: true }).body);
+eq([thinkA.thinking.type, thinkA.thinking.budget_tokens < thinkA.max_tokens], ['enabled', true], 'anthropic thinking request');
+eq('thinking' in JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, format: 'anthropic', baseUrl: 'u', model: 'm' }, img, 'p').body), false, 'no thinking by default');
+eq(JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, format: 'gemini', baseUrl: 'u', model: 'm' }, img, 'p', { think: true }).body).generationConfig.thinkingConfig.thinkingBudget > 0, true, 'gemini thinking request');
+eq(Object.keys(JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, baseUrl: 'u', model: 'm' }, img, 'p', { think: true }).body)).sort(), ['messages', 'model', 'stream'], 'openai request unchanged');
+
 // Every block the normalizer writes must parse in Pseudocode Suite without raw (unknown) lines.
 const psDir = path.join(__dirname, '..', '..', 'pseudocode-suite', 'src');
 if (fs.existsSync(psDir)) {

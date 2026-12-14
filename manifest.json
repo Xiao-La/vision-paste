@@ -1,9 +1,9 @@
 {
   "id": "vision-paste",
   "name": "Vision Paste",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "minAppVersion": "1.4.0",
-  "description": "Paste screenshots as Markdown with LaTeX or as pseudocode through any vision API, and paste answers from AI chats with their formulas and formatting intact.",
+  "description": "Paste screenshots as Markdown with LaTeX, as pseudocode or as figures through any vision API, and paste answers from AI chats with their formulas and formatting intact.",
   "author": "xiao-la",
   "authorUrl": "https://github.com/Xiao-La",
   "isDesktopOnly": true

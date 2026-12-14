@@ -38,6 +38,17 @@ VP.PSEUDOCODE_PROMPT = [
   '7. Output only the LaTeX: no explanations and no code fences.',
 ].join('\n');
 
+VP.FIGURE_PROMPT = [
+  'Redraw the figure in the image as source for Figure Suite, an Obsidian plugin that draws algorithm, data-structure and theory figures from text. Its syntax reference follows the rules.',
+  'Rules:',
+  '1. Pick the block kinds that match the picture (array, table, tree, graph, list, chains, plot, sets, seq, timeline). Combine them with panel, arrow, link and text when the image has several parts or pointers between parts.',
+  '2. Reproduce the content exactly: every value, label, node, edge, weight, pointer, index, brace, highlighted or coloured cell or node (shade: or @colour), caption and sub-figure letter such as (a).',
+  '3. Labels are TeX math: x_1, \\infty, \\le, NIL. Quote labels that contain spaces. Keep text in its original language.',
+  '4. Check every edge: which end has the arrowhead, and which label belongs to it. Two curved edges between the same nodes usually go in opposite directions.',
+  '5. Match the arrangement: choose the layout option that puts nodes where the image has them (layered with dir=right or dir=down, line, circle, grid), or give coordinates when none does. Put pointers, braces and notes on the same side (above or below) as in the image, and pick the nearest named colour.',
+  '6. Output only the Figure Suite source: no explanations and no code fences.',
+].join('\n');
+
 /** API formats, keyed by settings.format. */
 VP.FORMATS = {
   openai: 'OpenAI compatible (chat completions)',
@@ -67,6 +78,8 @@ VP.DEFAULT_SETTINGS = {
   prompt: VP.DEFAULT_PROMPT,
   pseudoPrompt: VP.PSEUDOCODE_PROMPT,
   maxSide: 2000,
+  figurePrompt: VP.FIGURE_PROMPT,
+  figureThinking: true,
   pasteMath: true,
   fixOnPaste: false,
 };
@@ -83,9 +96,12 @@ VP.presetFor = function presetFor(settings) {
 /**
  * Build the HTTP request for one image.
  * image: { base64, mime } (mime like 'image/png'). prompt: the instruction; defaults to settings.prompt.
+ * opts.think: ask the model to reason first (Anthropic thinking, Gemini thinkingConfig;
+ * OpenAI-compatible APIs have no common switch, so nothing is added there).
  * Returns { url, headers, body } with body already a JSON string.
  */
-VP.buildRequest = function buildRequest(settings, image, prompt) {
+VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
+  const think = !!(opts && opts.think);
   const base = VP.trimSlash(settings.baseUrl);
   const key = String(settings.apiKey || '').trim();
   const model = String(settings.model || '').trim();
@@ -100,7 +116,8 @@ VP.buildRequest = function buildRequest(settings, image, prompt) {
       headers,
       body: JSON.stringify({
         model,
-        max_tokens: 8192,
+        max_tokens: think ? 24000 : 8192,
+        ...(think ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
         messages: [{
           role: 'user',
           content: [
@@ -125,6 +142,7 @@ VP.buildRequest = function buildRequest(settings, image, prompt) {
             { inline_data: { mime_type: image.mime, data: image.base64 } },
           ],
         }],
+        ...(think ? { generationConfig: { thinkingConfig: { thinkingBudget: 12000 } } } : {}),
       }),
     };
   }
@@ -480,4 +498,33 @@ VP.unwrapTex = function unwrapTex(value, display) {
   if ((m = tex.match(/^\\\[([\s\S]*)\\\]$/)) || (m = tex.match(/^\$\$([\s\S]*)\$\$$/))) return { tex: m[1].trim(), display: true };
   if ((m = tex.match(/^\\\(([\s\S]*)\\\)$/)) || (m = tex.match(/^\$([\s\S]*)\$$/))) return { tex: m[1].trim(), display: false };
   return { tex, display: !!display };
+};
+
+/* ------------------------------------------------------------------ */
+/* Figure Suite                                                        */
+/* ------------------------------------------------------------------ */
+
+const FIGURE_BLOCK = /^(?:figure|panel|array|table|tree|graph|list|chains|plot|sets|seq|timeline|link|arrow|text|space)\b/;
+
+/** The prompt for a figure: the instruction, then Figure Suite's own syntax reference. */
+VP.figurePrompt = function figurePrompt(instruction, reference) {
+  return `${instruction || VP.FIGURE_PROMPT}\n\n# Figure Suite syntax reference\n\n${reference}`;
+};
+
+/** A second request when Figure Suite found errors in the first answer. */
+VP.figureRetryPrompt = function figureRetryPrompt(instruction, reference, source, errors) {
+  const list = errors.map((e) => `Line ${e.line}: ${e.msg}`).join('\n');
+  return `${VP.figurePrompt(instruction, reference)}\n\n# Your previous answer\n\n${source}\n\n`
+    + `# Problems Figure Suite reported\n\n${list}\n\nLook at the image again and output the corrected source only.`;
+};
+
+/** Figure source out of a model answer: no reasoning, fences or prose before the first block. */
+VP.normalizeFigureSource = function normalizeFigureSource(text) {
+  let s = String(text || '').replace(/\r\n?/g, '\n').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const fence = s.match(/```[^\n`]*\n([\s\S]*?)\n?```/);
+  if (fence) s = fence[1];
+  const lines = s.split('\n');
+  const first = lines.findIndex((l) => FIGURE_BLOCK.test(l));
+  if (first < 0) return '';
+  return lines.slice(first).map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 };

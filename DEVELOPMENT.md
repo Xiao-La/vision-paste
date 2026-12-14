@@ -62,6 +62,9 @@ VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek
 - 解析时跳过 Anthropic 的 `thinking` 块和 Gemini 的 `thought` 部分。
 - 占位符带时间戳，结果返回时按文本查找替换，期间用户继续编辑不受影响；找不到就写入剪贴板。
 - 伪代码模式只换提示词和清理函数：`VP.normalizePseudocode` 取出代码块内的内容、按 `\begin{algorithm}` 拆成多个块（没有环境就自动包上），`VP.indentAlgorithmic` 按开/中/闭命令重新缩进（`\Case`/`\Default` 会先关掉上一个 case）。输出格式就是 Pseudocode Suite 保存的格式。
+- 粘贴为图：通过 `app.plugins.getPlugin('figure-suite').api`（Figure Suite 1.2.0 起提供，`version: 1`）拿到 `syntaxReference(lang)`、`check(source)`、`open(source)`。提示词 = 设置里的指令 + Figure Suite 的语法手册（约 17 KB），所以手册更新后这里自动跟上。`check` 报错误（不算警告）时带着错误再问一次，取错误更少的那个；开着“先思考”但回答里没有源码时（DeepSeek 会想到 token 用完），不思考再问一次。最后用 `open` 打开 Figure Suite 面板，由用户核对后 Insert。
+- 实测（magpie → DeepSeek Flash，Anthropic 格式）：不思考约 1 秒，树和数组准确，自动机布局、图的边方向常错；思考时树、数组、自动机全对（7–30 秒），带权有向图仍可能读错弯曲的长边，偶尔 40–130 秒。
+- 依赖检查：伪代码插入后若 `pseudocode-suite` 没启用，提示安装；图在没有 Figure Suite 或版本过旧时直接提示、不调用模型。设置页标题和命令名都写明依赖。
 - AI 对话粘贴（`src/clip.js`，需要 DOM）：解析剪贴板 HTML，先把每个公式换成纯字母占位符（`VP.mathToken`，HTML 转 Markdown 时不会被转义），再调 Obsidian 的 `htmlToMarkdown`，最后 `VP.restoreMath` 换回 `$…$` / `$$…$$`（独立公式保留所在行缩进）。公式来源按顺序：KaTeX 的 `annotation`、MathJax 3 的辅助 MathML、MathJax 2 的 `script[type=math/tex]`、`data-math`/`data-tex` 等属性、裸 MathML；没有 TeX 注释的 MathML 用 `VPClip.mathmlToTex` 转换。代码块顶栏（语言名 + 复制按钮）去掉，语言名放到 code 的 class 上。
 - 普通粘贴走 `editor-paste`：只有剪贴板 HTML 里确实取出了公式，或打开了“每次粘贴都修复”且修复后文本有变化时才接管，否则交给 Obsidian；光标在代码块里时不接管。
 - `VP.fixAiMarkdown` 只改代码之外的部分（`VP.outsideCode` 跳过围栏代码块、遮住行内代码），front matter 不动。`\[…\]` 只有内容像公式（含 `\ ^ _ = + { } < >` 或单个字母）才转换，避免误改转义的方括号；来自 HTML 的文本不转换 `\[`（那是 turndown 转义的方括号）。

@@ -2,7 +2,7 @@
 
 把课件、课本或公式的截图粘贴成 Markdown：行内公式 `$…$`，独立公式 `$$…$$`，表格转成 Markdown 表格，直接插入到光标处。
 
-算法截图（CLRS 风格伪代码、LaTeX `algorithmic`，或 Python、C、Java 等代码）还可以粘贴成 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件格式的 ` ```pseudo ` 代码块，由它排版成教材里的样子。
+算法截图（CLRS 风格伪代码、LaTeX `algorithmic`，或 Python、C、Java 等代码）还可以粘贴成 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件的 ` ```pseudo ` 代码块；数组、树、图、自动机、表格的截图可以重画成 [Figure Suite](https://community.obsidian.md/plugins/figure-suite) 插件里可编辑的图。
 
 它还能**无损粘贴 AI 对话里的回答**：在 ChatGPT、DeepSeek、Claude、Gemini、通义千问、豆包、知乎里选中回答，复制、粘贴，公式就以 `$…$` / `$$…$$` 的 LaTeX 进来，不再是乱码。用复制按钮复制的文本，排版问题也能修好。这部分完全离线。
 
@@ -14,15 +14,28 @@
 
 [English](README.md)
 
+## 依赖
+
+| 功能 | 需要 |
+|---|---|
+| 图片粘贴为 Markdown | 视觉模型 API（见设置） |
+| 图片粘贴为伪代码 | 视觉模型 API，**以及 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件**来渲染 ` ```pseudo ` 代码块（没装时显示为普通代码） |
+| 图片粘贴为图 | 视觉模型 API，**以及 [Figure Suite](https://community.obsidian.md/plugins/figure-suite) 插件 1.2.0 或更高版本**（没装时这个命令不工作） |
+| 从 AI 对话粘贴 | 不需要任何东西，完全离线 |
+
+这两个套件是同一作者的独立插件，在 **设置 → 第三方插件 → 浏览** 里安装。设置页会显示它们是否已启用。
+
 ## 开始使用
 
 1. 打开 **设置 → Vision Paste**，选一个**预设**（或者自己选 API 格式、填 Base URL），再填 **API key** 和一个支持图片输入的**模型**。
-2. 在 **设置 → 快捷键** 里给 **Vision Paste: Paste clipboard image as Markdown**（需要的话再给 **…as pseudocode**）绑快捷键（插件不自带快捷键）。
+2. 在 **设置 → 快捷键** 里给 **Vision Paste: Paste clipboard image as Markdown**（用得到的话再给 **…as pseudocode**、**…as figure**）绑快捷键（插件不自带快捷键）。
 3. 截图到剪贴板（macOS：<kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>），在笔记里按快捷键，或者右键选 **Paste image as Markdown**。
 
 识别期间光标处会有一个占位符“⏳ Transcribing image…”，你可以继续编辑别处；结果返回后替换占位符。如果期间你删掉了占位符，结果会放到剪贴板里。
 
 ## 粘贴为伪代码
+
+> 依赖 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件。
 
 执行 **Vision Paste: Paste clipboard image as pseudocode**（或右键 → **Paste image as pseudocode**）。模型按 LaTeX `algorithmicx` 写法输出算法（去掉行号），插件把它作为独立的代码块插入：
 
@@ -44,6 +57,27 @@
 ````
 
 装了 Pseudocode Suite 才会排版显示，也能用它的可视化编辑器继续改；没装时显示为普通代码。一张图里有几个算法就生成几个代码块。插入前插件会去掉 LaTeX 前后的多余文字，按每层两个空格重新缩进，并去掉 `\ForAll` 里开头多余的 “each”（Pseudocode Suite 会自己写 “for each”）。
+
+## 粘贴为图
+
+> 依赖 [Figure Suite](https://community.obsidian.md/plugins/figure-suite) 插件 1.2.0 或更高版本。
+
+复制一张图的截图（带指针的数组、红黑树、带权图、DFA、DP 表、链表、韦恩图……），执行 **Vision Paste: Paste clipboard image as figure (needs Figure Suite)**，或右键 → **Paste image as figure (Figure Suite)**。模型参照 Figure Suite 自带的语法手册，把图写成 Figure Suite 的文本格式，然后打开 Figure Suite 的编辑面板：
+
+```
+tree
+  26 black
+    17 red
+      14 black
+      21 black
+    41 black
+      30 red
+      _
+```
+
+对照截图看预览，有不对的地方改一下，点 **Insert**：图存成 PNG 或 SVG 并插入光标处，以后可以像其他 Figure Suite 图一样重新编辑。如果第一次的结果被 Figure Suite 报错，会带着错误信息让模型再改一次。
+
+把结果当草稿看：树、数组、表格通常一次就对；复杂的图要核对边的方向和权重。**Let the model think first**（默认开）让模型先推理再作答，图的准确率高很多，但更慢（几秒到一分钟，看模型）；它以 Anthropic 的 `thinking` 或 Gemini 的 `thinkingConfig` 发送，OpenAI 兼容接口则由你选的模型决定。
 
 ## 从 AI 对话粘贴
 
@@ -83,6 +117,8 @@
 | Maximum image size | 截图长边超过这个像素数就先等比缩小再发送（默认 2000，0 表示不缩放）。 |
 | Prompt | 发给模型的要求。默认要求按原文语言忠实转写，公式用 `$`/`$$`，表格用 Markdown。可以一键恢复默认。 |
 | Pseudocode prompt | “粘贴为伪代码”用的要求：可用哪些 `algorithmicx` 命令，过程名、调用、常量怎么写。 |
+| Figure prompt | “粘贴为图”的要求。Figure Suite 的语法手册会自动附在后面。 |
+| Let the model think first | 用于图，默认开。 |
 
 插入前会整理模型输出：`\( \)`、`\[ \]` 换成 `$`、`$$`；`$ x $` 改成 `$x$`（Obsidian 不渲染带空格的写法）；去掉包住整个回答的代码块和 `<think>` 推理内容。
 

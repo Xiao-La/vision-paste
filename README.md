@@ -2,7 +2,7 @@
 
 Paste a screenshot of lecture slides, a textbook page or a formula, and get Markdown with LaTeX math at the cursor: `$…$` inline, `$$…$$` for display equations, tables as Markdown tables.
 
-A screenshot of an algorithm (CLRS-style pseudocode, LaTeX `algorithmic`, or code in Python, C, Java…) can also be pasted as a ` ```pseudo ` block in the format of the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin, which renders it like a textbook.
+A screenshot of an algorithm (CLRS-style pseudocode, LaTeX `algorithmic`, or code in Python, C, Java…) can also be pasted as a ` ```pseudo ` block for the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin, and a screenshot of an array, tree, graph, automaton or table can be redrawn as an editable figure in the [Figure Suite](https://community.obsidian.md/plugins/figure-suite) plugin.
 
 It also **pastes answers from AI chats** without losing formulas: select an answer in ChatGPT, DeepSeek, Claude, Gemini, Qwen, Doubao or Zhihu, copy, paste, and the formulas arrive as `$…$` / `$$…$$` LaTeX instead of garbled text. Text copied with a chat's copy button gets its formatting fixed too. This part works offline.
 
@@ -14,10 +14,21 @@ The image is transcribed by a vision model of your choice, through any of the co
 
 [中文说明](README.zh-CN.md)
 
+## Requirements
+
+| Feature | Needs |
+|---|---|
+| Paste image as Markdown | a vision model API (see Settings) |
+| Paste image as pseudocode | a vision model API, **and the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin** to render the ` ```pseudo ` blocks (without it they show as plain code) |
+| Paste image as figure | a vision model API, **and the [Figure Suite](https://community.obsidian.md/plugins/figure-suite) plugin, version 1.2.0 or later** (the command does nothing without it) |
+| Pasting from AI chats | nothing: it works offline |
+
+Both suites are separate plugins by the same author; install them from **Settings → Community plugins → Browse**. The settings tab shows whether each one is enabled.
+
 ## Getting started
 
 1. Open **Settings → Vision Paste**. Pick a **Preset** (or choose the API format and type the base URL yourself), then fill in the **API key** and a **Model** that accepts images.
-2. Bind a hotkey to **Vision Paste: Paste clipboard image as Markdown** (and one to **…as pseudocode** if you want it) in **Settings → Hotkeys** (the plugin sets none).
+2. Bind a hotkey to **Vision Paste: Paste clipboard image as Markdown** (and to **…as pseudocode** or **…as figure** if you use them) in **Settings → Hotkeys** (the plugin sets none).
 3. Copy a screenshot to the clipboard (on macOS, <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>), put the cursor in a note and press your hotkey, or right-click and choose **Paste image as Markdown**.
 
 A placeholder (“⏳ Transcribing image…”) marks the spot while the model works; you can keep editing elsewhere. When the answer arrives it replaces the placeholder. If you deleted the placeholder in the meantime, the result goes to the clipboard instead.
@@ -36,7 +47,9 @@ $$
 
 ## Pasting pseudocode
 
-Run **Vision Paste: Paste clipboard image as pseudocode** (or right-click → **Paste image as pseudocode**). The model writes the algorithm in the LaTeX `algorithmicx` dialect, without line numbers, and the plugin inserts it as a block on lines of its own:
+> Requires the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin.
+
+Run **Vision Paste: Paste clipboard image as pseudocode (needs Pseudocode Suite)** (or right-click → **Paste image as pseudocode**). The model writes the algorithm in the LaTeX `algorithmicx` dialect, without line numbers, and the plugin inserts it as a block on lines of its own:
 
 ````markdown
 ```pseudo
@@ -56,6 +69,27 @@ Run **Vision Paste: Paste clipboard image as pseudocode** (or right-click → **
 ````
 
 Install Pseudocode Suite to see it typeset and to edit it in its visual builder; without it the block shows as plain code. Several algorithms in one screenshot become several blocks. Before inserting, the plugin drops any text around the LaTeX, re-indents it two spaces per level and removes a leading “each” from `\ForAll` (Pseudocode Suite writes “for each” itself).
+
+## Pasting figures
+
+> Requires the [Figure Suite](https://community.obsidian.md/plugins/figure-suite) plugin, version 1.2.0 or later.
+
+Copy a screenshot of a figure (an array with pointers, a red-black tree, a weighted graph, a DFA, a DP table, a linked list, a Venn diagram…) and run **Vision Paste: Paste clipboard image as figure (needs Figure Suite)** or right-click → **Paste image as figure (Figure Suite)**. The model writes the figure in Figure Suite's text format, using Figure Suite's own syntax reference, and Figure Suite's panel opens with it:
+
+```
+tree
+  26 black
+    17 red
+      14 black
+      21 black
+    41 black
+      30 red
+      _
+```
+
+Compare the preview with your screenshot, fix anything that is off, and press **Insert**: the figure is saved as a PNG or SVG and embedded at the cursor, and you can reopen it later like any Figure Suite figure. If Figure Suite reports errors in the first answer, the model is asked once more with the error messages.
+
+Treat the result as a draft. Trees, arrays and tables usually come out exactly; in dense graphs check edge directions and weights. **Let the model think first** (on by default) makes figures much more accurate at the cost of time (seconds to a minute, depending on the model); it is sent as Anthropic `thinking` or Gemini `thinkingConfig`, while OpenAI-compatible APIs decide through the model you pick.
 
 ## Pasting from AI chats
 
@@ -95,6 +129,8 @@ Code blocks, inline code and front matter are never changed, and nothing happens
 | Maximum image size | Screenshots whose longer side is larger are scaled down before sending (default 2000 px; 0 turns this off). |
 | Prompt | What the model is asked to do. The default asks for a faithful transcription in the original language, with `$`/`$$` math and Markdown tables. **Restore** brings it back. |
 | Pseudocode prompt | The same for **Paste clipboard image as pseudocode**: which `algorithmicx` commands to use and how to write names, calls and constants. |
+| Figure prompt | The instruction for **Paste clipboard image as figure**. Figure Suite's syntax reference is appended automatically. |
+| Let the model think first | For figures; on by default. |
 
 The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` and `$$`, `$ x $` becomes `$x$` (Obsidian does not render the padded form), a code fence around the whole answer and `<think>` blocks are removed.
 

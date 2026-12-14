@@ -115,7 +115,7 @@ class VisionPastePlugin extends Plugin {
 
     this.addCommand({
       id: 'paste-image-as-pseudocode',
-      name: 'Paste clipboard image as pseudocode',
+      name: 'Paste clipboard image as pseudocode (needs Pseudocode Suite)',
       editorCallback: (editor) => this.pasteImage(editor, 'pseudocode'),
     });
 
@@ -126,16 +126,27 @@ class VisionPastePlugin extends Plugin {
         .setSection('clipboard')
         .onClick(() => this.pasteImage(editor, 'markdown')));
       menu.addItem((item) => item
-        .setTitle('Paste image as pseudocode')
+        .setTitle('Paste image as pseudocode (Pseudocode Suite)')
         .setIcon('square-code')
         .setSection('clipboard')
         .onClick(() => this.pasteImage(editor, 'pseudocode')));
+      menu.addItem((item) => item
+        .setTitle('Paste image as figure (Figure Suite)')
+        .setIcon('shapes')
+        .setSection('clipboard')
+        .onClick(() => this.pasteFigure(editor)));
       menu.addItem((item) => item
         .setTitle('Paste AI chat text')
         .setIcon('clipboard-check')
         .setSection('clipboard')
         .onClick(() => this.pasteAiText(editor)));
     }));
+
+    this.addCommand({
+      id: 'paste-image-as-figure',
+      name: 'Paste clipboard image as figure (needs Figure Suite)',
+      editorCallback: (editor) => this.pasteFigure(editor),
+    });
 
     this.addCommand({
       id: 'paste-ai-text',
@@ -226,26 +237,111 @@ class VisionPastePlugin extends Plugin {
     new Notice(hasSelection ? 'Fixed the selection.' : 'Fixed the note.', 2000);
   }
 
-  /** mode: 'markdown' (text and math) or 'pseudocode' (a ```pseudo block for Pseudocode Suite). */
-  async pasteImage(editor, mode) {
-    const pseudo = mode === 'pseudocode';
+  /** Whether another plugin is installed and turned on. */
+  pluginEnabled(id) {
+    const plugins = this.app.plugins;
+    return !!(plugins && plugins.enabledPlugins && plugins.enabledPlugins.has(id));
+  }
+
+  /** Figure Suite's public API (Figure Suite 1.2.0 or later), or null. */
+  figureSuite() {
+    const plugins = this.app.plugins;
+    const plugin = plugins && typeof plugins.getPlugin === 'function' ? plugins.getPlugin('figure-suite') : null;
+    return plugin && plugin.api && plugin.api.version >= 1 ? plugin.api : null;
+  }
+
+  /** Check the settings and read the clipboard image; shows a notice and returns null when it cannot go on. */
+  async clipboardImageForModel() {
     const s = this.settings;
     if (!VP.trimSlash(s.baseUrl) || !String(s.model).trim()) {
       new Notice('Vision Paste: set the API base URL and model in the plugin settings first.');
-      return;
+      return null;
     }
-
     let image;
     try {
       image = await readClipboardImage(Number(s.maxSide) || 0);
     } catch (err) {
       new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      return null;
+    }
+    if (!image) new Notice('There is no image on the clipboard.');
+    return image;
+  }
+
+  /** Send one image and prompt to the configured API; resolves to the answer text. */
+  async askModel(image, prompt, opts) {
+    const s = this.settings;
+    const request = VP.buildRequest(s, image, prompt, opts);
+    let res;
+    try {
+      res = await requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false });
+    } catch (err) {
+      throw new Error(`Could not reach ${request.url}. Is the server running and the base URL right?`);
+    }
+    let json = null;
+    try { json = res.json; } catch (e) { json = null; }
+    if (res.status < 200 || res.status >= 300) throw new Error(VP.describeError(res.status, json, res.text));
+    return VP.parseResponse(s.format, json);
+  }
+
+  /**
+   * Redraw a screenshot of a figure as Figure Suite source and open it in
+   * Figure Suite's panel, where Insert puts the figure at the cursor.
+   */
+  async pasteFigure(editor) {
+    const api = this.figureSuite();
+    if (!api) {
+      new Notice(this.pluginEnabled('figure-suite')
+        ? 'Paste as figure needs Figure Suite 1.2.0 or later. Update it in Settings → Community plugins.'
+        : 'Paste as figure needs the Figure Suite plugin. Install and enable it from Settings → Community plugins.', 8000);
       return;
     }
-    if (!image) {
-      new Notice('There is no image on the clipboard.');
-      return;
+    const image = await this.clipboardImageForModel();
+    if (!image) return;
+
+    const started = Date.now();
+    const progress = new Notice('Redrawing the figure…', 0);
+    try {
+      const instruction = this.settings.figurePrompt || VP.FIGURE_PROMPT;
+      const reference = api.syntaxReference('en');
+      const think = { think: !!this.settings.figureThinking };
+      let source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
+      if (!source && think.think) {
+        // Some models think until they run out of tokens; ask once more without thinking.
+        progress.setMessage('Redrawing the figure (without thinking)…');
+        think.think = false;
+        source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
+      }
+      if (!source) throw new Error('The model did not return figure source.');
+      let errors = (await api.check(source)).filter((e) => !e.warn);
+      if (errors.length) {
+        // One more try with Figure Suite's error messages.
+        progress.setMessage('Fixing the figure source…');
+        const retry = VP.normalizeFigureSource(await this.askModel(image, VP.figureRetryPrompt(instruction, reference, source, errors), think));
+        if (retry) {
+          const retryErrors = (await api.check(retry)).filter((e) => !e.warn);
+          if (retryErrors.length <= errors.length) { source = retry; errors = retryErrors; }
+        }
+      }
+      progress.hide();
+      await api.open(source);
+      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      new Notice(errors.length
+        ? `Figure source ready in ${secs} s; Figure Suite reports ${errors.length} problem(s) to fix in the panel.`
+        : `Figure source ready in ${secs} s. Compare the preview with your screenshot, then press Insert.`, 6000);
+    } catch (err) {
+      progress.hide();
+      new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      console.error('[vision-paste]', err);
     }
+  }
+
+  /** mode: 'markdown' (text and math) or 'pseudocode' (a ```pseudo block for Pseudocode Suite). */
+  async pasteImage(editor, mode) {
+    const pseudo = mode === 'pseudocode';
+    const s = this.settings;
+    const image = await this.clipboardImageForModel();
+    if (!image) return;
 
     // Insert a placeholder and replace it when the answer arrives, so the user can keep writing.
     const tag = `${PLACEHOLDER_PREFIX} (${Date.now().toString(36)})`;
@@ -261,19 +357,8 @@ class VisionPastePlugin extends Plugin {
     };
 
     const started = Date.now();
-    const request = VP.buildRequest(s, image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt);
     try {
-      let res;
-      try {
-        res = await requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false });
-      } catch (err) {
-        throw new Error(`Could not reach ${request.url}. Is the server running and the base URL right?`);
-      }
-      let json = null;
-      try { json = res.json; } catch (e) { json = null; }
-      if (res.status < 200 || res.status >= 300) throw new Error(VP.describeError(res.status, json, res.text));
-
-      const answer = VP.parseResponse(s.format, json);
+      const answer = await this.askModel(image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt);
       const markdown = pseudo ? VP.normalizePseudocode(answer) : VP.normalizeMarkdown(answer);
       if (!markdown) throw new Error(pseudo && answer.trim() ? 'The model did not return pseudocode.' : 'The model returned no text.');
       if (!replaceTag(markdown)) {
@@ -281,7 +366,12 @@ class VisionPastePlugin extends Plugin {
         new Notice('The placeholder was removed, so the result was copied to the clipboard.');
         return;
       }
-      new Notice(`Image transcribed in ${((Date.now() - started) / 1000).toFixed(1)} s.`, 2000);
+      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      if (pseudo && !this.pluginEnabled('pseudocode-suite')) {
+        new Notice(`Pseudocode inserted in ${secs} s. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
+      } else {
+        new Notice(`Image transcribed in ${secs} s.`, 2000);
+      }
     } catch (err) {
       replaceTag('');
       new Notice(`Vision Paste: ${err.message || err}`, 8000);
@@ -303,8 +393,9 @@ class VisionPasteSettingTab extends PluginSettingTab {
     const save = () => this.plugin.saveSettings();
 
     containerEl.createEl('p', {
-      text: 'Copy a screenshot, then run "Paste clipboard image as Markdown" or "Paste clipboard image as pseudocode" '
-        + '(bind hotkeys in Settings → Hotkeys) or use the editor\'s right-click menu. The image is sent to the API below.',
+      text: 'Copy a screenshot, then run one of the "Paste clipboard image as …" commands (bind hotkeys in Settings → Hotkeys) '
+        + 'or use the editor\'s right-click menu. The image is sent to the vision model set up below. '
+        + 'Pasting as pseudocode needs the Pseudocode Suite plugin; pasting as a figure needs the Figure Suite plugin.',
       cls: 'setting-item-description',
     });
 
@@ -396,10 +487,26 @@ class VisionPasteSettingTab extends PluginSettingTab {
     area.value = s.prompt;
     area.addEventListener('change', async () => { s.prompt = area.value; await save(); });
 
+    const requirement = (id, name, minVersion) => {
+      const plugins = this.app.plugins;
+      const loaded = plugins && typeof plugins.getPlugin === 'function' ? plugins.getPlugin(id) : null;
+      if (!this.plugin.pluginEnabled(id)) return `${name} is not enabled: install it from Settings → Community plugins, then turn it on.`;
+      if (minVersion && !(loaded && loaded.api && loaded.api.version >= 1)) {
+        const current = loaded && loaded.manifest ? ` ${loaded.manifest.version}` : '';
+        return `${name}${current} is enabled, but version ${minVersion} or later is needed: update it in Settings → Community plugins.`;
+      }
+      return `${name} is enabled.`;
+    };
+
+    new Setting(containerEl)
+      .setName('Pseudocode (needs Pseudocode Suite)')
+      .setDesc(`"Paste clipboard image as pseudocode" inserts a pseudo code block in the format of the Pseudocode Suite plugin, `
+        + `which renders it in textbook style; without that plugin the block shows as plain code. ${requirement('pseudocode-suite', 'Pseudocode Suite')}`)
+      .setHeading();
+
     new Setting(containerEl)
       .setName('Pseudocode prompt')
-      .setDesc('Used by "Paste clipboard image as pseudocode". The answer is turned into a pseudo code block, '
-        + 'which the Pseudocode Suite plugin renders in textbook style.')
+      .setDesc('What the model is asked to do for pseudocode.')
       .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
         s.pseudoPrompt = VP.PSEUDOCODE_PROMPT;
         await save();
@@ -409,6 +516,32 @@ class VisionPasteSettingTab extends PluginSettingTab {
     pseudoArea.rows = 12;
     pseudoArea.value = s.pseudoPrompt;
     pseudoArea.addEventListener('change', async () => { s.pseudoPrompt = pseudoArea.value; await save(); });
+
+    new Setting(containerEl)
+      .setName('Figures (needs Figure Suite 1.2.0 or later)')
+      .setDesc(`"Paste clipboard image as figure" redraws a screenshot of an array, tree, graph, table, automaton, plot… as Figure Suite source `
+        + `and opens it in Figure Suite's panel; check the preview and press Insert. It does nothing without that plugin. `
+        + `${requirement('figure-suite', 'Figure Suite', '1.2.0')}`)
+      .setHeading();
+
+    new Setting(containerEl)
+      .setName('Figure prompt')
+      .setDesc('What the model is asked to do for figures. Figure Suite\'s syntax reference is added after it automatically.')
+      .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
+        s.figurePrompt = VP.FIGURE_PROMPT;
+        await save();
+        this.display();
+      }));
+    new Setting(containerEl)
+      .setName('Let the model think first')
+      .setDesc('Figures come out far more accurate (edge directions, labels, layout) when the model reasons before answering. '
+        + 'Sent as Anthropic "thinking" or Gemini "thinkingConfig"; OpenAI-compatible APIs decide this through the model you choose.')
+      .addToggle((t) => t.setValue(s.figureThinking).onChange(async (v) => { s.figureThinking = v; await save(); }));
+
+    const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });
+    figureArea.rows = 9;
+    figureArea.value = s.figurePrompt;
+    figureArea.addEventListener('change', async () => { s.figurePrompt = figureArea.value; await save(); });
   }
 }
 
