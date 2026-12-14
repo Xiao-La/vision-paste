@@ -74,7 +74,13 @@ class VisionPastePlugin extends Plugin {
     this.addCommand({
       id: 'paste-image-as-markdown',
       name: 'Paste clipboard image as Markdown',
-      editorCallback: (editor) => this.pasteImage(editor),
+      editorCallback: (editor) => this.pasteImage(editor, 'markdown'),
+    });
+
+    this.addCommand({
+      id: 'paste-image-as-pseudocode',
+      name: 'Paste clipboard image as pseudocode',
+      editorCallback: (editor) => this.pasteImage(editor, 'pseudocode'),
     });
 
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor) => {
@@ -82,7 +88,12 @@ class VisionPastePlugin extends Plugin {
         .setTitle('Paste image as Markdown')
         .setIcon('scan-text')
         .setSection('clipboard')
-        .onClick(() => this.pasteImage(editor)));
+        .onClick(() => this.pasteImage(editor, 'markdown')));
+      menu.addItem((item) => item
+        .setTitle('Paste image as pseudocode')
+        .setIcon('square-code')
+        .setSection('clipboard')
+        .onClick(() => this.pasteImage(editor, 'pseudocode')));
     }));
 
     this.addSettingTab(new VisionPasteSettingTab(this.app, this));
@@ -96,7 +107,9 @@ class VisionPastePlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  async pasteImage(editor) {
+  /** mode: 'markdown' (text and math) or 'pseudocode' (a ```pseudo block for Pseudocode Suite). */
+  async pasteImage(editor, mode) {
+    const pseudo = mode === 'pseudocode';
     const s = this.settings;
     if (!VP.trimSlash(s.baseUrl) || !String(s.model).trim()) {
       new Notice('Vision Paste: set the API base URL and model in the plugin settings first.');
@@ -129,7 +142,7 @@ class VisionPastePlugin extends Plugin {
     };
 
     const started = Date.now();
-    const request = VP.buildRequest(s, image);
+    const request = VP.buildRequest(s, image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt);
     try {
       let res;
       try {
@@ -141,8 +154,9 @@ class VisionPastePlugin extends Plugin {
       try { json = res.json; } catch (e) { json = null; }
       if (res.status < 200 || res.status >= 300) throw new Error(VP.describeError(res.status, json, res.text));
 
-      const markdown = VP.normalizeMarkdown(VP.parseResponse(s.format, json));
-      if (!markdown) throw new Error('The model returned no text.');
+      const answer = VP.parseResponse(s.format, json);
+      const markdown = pseudo ? VP.normalizePseudocode(answer) : VP.normalizeMarkdown(answer);
+      if (!markdown) throw new Error(pseudo && answer.trim() ? 'The model did not return pseudocode.' : 'The model returned no text.');
       if (!replaceTag(markdown)) {
         await writeClipboardText(markdown);
         new Notice('The placeholder was removed, so the result was copied to the clipboard.');
@@ -170,8 +184,8 @@ class VisionPasteSettingTab extends PluginSettingTab {
     const save = () => this.plugin.saveSettings();
 
     containerEl.createEl('p', {
-      text: 'Copy a screenshot, then run "Paste clipboard image as Markdown" (bind a hotkey in Settings → Hotkeys) '
-        + 'or use the editor\'s right-click menu. The image is sent to the API below.',
+      text: 'Copy a screenshot, then run "Paste clipboard image as Markdown" or "Paste clipboard image as pseudocode" '
+        + '(bind hotkeys in Settings → Hotkeys) or use the editor\'s right-click menu. The image is sent to the API below.',
       cls: 'setting-item-description',
     });
 
@@ -246,6 +260,20 @@ class VisionPasteSettingTab extends PluginSettingTab {
     area.rows = 9;
     area.value = s.prompt;
     area.addEventListener('change', async () => { s.prompt = area.value; await save(); });
+
+    new Setting(containerEl)
+      .setName('Pseudocode prompt')
+      .setDesc('Used by "Paste clipboard image as pseudocode". The answer is turned into a pseudo code block, '
+        + 'which the Pseudocode Suite plugin renders in textbook style.')
+      .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
+        s.pseudoPrompt = VP.PSEUDOCODE_PROMPT;
+        await save();
+        this.display();
+      }));
+    const pseudoArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });
+    pseudoArea.rows = 12;
+    pseudoArea.value = s.pseudoPrompt;
+    pseudoArea.addEventListener('change', async () => { s.pseudoPrompt = pseudoArea.value; await save(); });
   }
 }
 

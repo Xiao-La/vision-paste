@@ -2,6 +2,8 @@
 
 把课件、课本或公式的截图粘贴成 Markdown：行内公式 `$…$`，独立公式 `$$…$$`，表格转成 Markdown 表格，直接插入到光标处。
 
+算法截图（CLRS 风格伪代码、LaTeX `algorithmic`，或 Python、C、Java 等代码）还可以粘贴成 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件格式的 ` ```pseudo ` 代码块，由它排版成教材里的样子。
+
 识别由你选择的视觉模型完成，支持常见的三种 API 格式：
 
 - **OpenAI 兼容**（chat completions）：OpenAI、OpenRouter、DeepSeek、通义千问（阿里云百炼）、智谱 GLM、Kimi，以及 Ollama、LM Studio 等本地服务和各类 API 网关。
@@ -13,10 +15,33 @@
 ## 开始使用
 
 1. 打开 **设置 → Vision Paste**，选一个**预设**（或者自己选 API 格式、填 Base URL），再填 **API key** 和一个支持图片输入的**模型**。
-2. 在 **设置 → 快捷键** 里给 **Vision Paste: Paste clipboard image as Markdown** 绑一个快捷键（插件不自带快捷键）。
+2. 在 **设置 → 快捷键** 里给 **Vision Paste: Paste clipboard image as Markdown**（需要的话再给 **…as pseudocode**）绑快捷键（插件不自带快捷键）。
 3. 截图到剪贴板（macOS：<kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>），在笔记里按快捷键，或者右键选 **Paste image as Markdown**。
 
 识别期间光标处会有一个占位符“⏳ Transcribing image…”，你可以继续编辑别处；结果返回后替换占位符。如果期间你删掉了占位符，结果会放到剪贴板里。
+
+## 粘贴为伪代码
+
+执行 **Vision Paste: Paste clipboard image as pseudocode**（或右键 → **Paste image as pseudocode**）。模型按 LaTeX `algorithmicx` 写法输出算法（去掉行号），插件把它作为独立的代码块插入：
+
+````markdown
+```pseudo
+\begin{algorithm}
+\caption{二分查找}
+\begin{algorithmic}
+  \Function{Binary-Search}{$A, n, x$}
+    \While{$lo \le hi$}
+      \State $mid \gets \lfloor (lo + hi)/2 \rfloor$ \Comment{取中点}
+      …
+    \EndWhile
+    \State \Return $-1$
+  \EndFunction
+\end{algorithmic}
+\end{algorithm}
+```
+````
+
+装了 Pseudocode Suite 才会排版显示，也能用它的可视化编辑器继续改；没装时显示为普通代码。一张图里有几个算法就生成几个代码块。插入前插件会去掉 LaTeX 前后的多余文字，按每层两个空格重新缩进，并去掉 `\ForAll` 里开头多余的 “each”（Pseudocode Suite 会自己写 “for each”）。
 
 ## 设置
 
@@ -29,6 +54,7 @@
 | Model | 服务商给的模型名，必须**支持图片输入**。纯文本模型要么报错，要么（经过某些网关时）只拿到图片的文字描述，结果会丢失公式结构。 |
 | Maximum image size | 截图长边超过这个像素数就先等比缩小再发送（默认 2000，0 表示不缩放）。 |
 | Prompt | 发给模型的要求。默认要求按原文语言忠实转写，公式用 `$`/`$$`，表格用 Markdown。可以一键恢复默认。 |
+| Pseudocode prompt | “粘贴为伪代码”用的要求：可用哪些 `algorithmicx` 命令，过程名、调用、常量怎么写。 |
 
 插入前会整理模型输出：`\( \)`、`\[ \]` 换成 `$`、`$$`；`$ x $` 改成 `$x$`（Obsidian 不渲染带空格的写法）；去掉包住整个回答的代码块和 `<think>` 推理内容。
 

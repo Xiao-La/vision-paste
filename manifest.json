@@ -1,9 +1,9 @@
 {
   "id": "vision-paste",
   "name": "Vision Paste",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "1.4.0",
-  "description": "Paste screenshots of slides, textbooks and formulas as Markdown with LaTeX math, transcribed by a vision model through any OpenAI-compatible, Anthropic or Gemini API.",
+  "description": "Paste screenshots of slides, textbooks and formulas as Markdown with LaTeX math, or algorithms as pseudocode, transcribed by a vision model through any OpenAI-compatible, Anthropic or Gemini API.",
   "author": "xiao-la",
   "authorUrl": "https://github.com/Xiao-La",
   "isDesktopOnly": true

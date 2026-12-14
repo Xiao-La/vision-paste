@@ -1,6 +1,6 @@
 // Send a real image through a real API, using the same code as the plugin.
 // Not run in CI. Usage:
-//   VP_FORMAT=openai VP_BASE_URL=http://localhost:11434/v1 VP_MODEL=… [VP_API_KEY=…] node tests/live.js image.png
+//   [VP_MODE=pseudocode] VP_FORMAT=openai VP_BASE_URL=http://localhost:11434/v1 VP_MODEL=… [VP_API_KEY=…] node tests/live.js image.png
 const fs = require('fs');
 const path = require('path');
 
@@ -20,7 +20,8 @@ const VP = scope.exports;
     model: process.env.VP_MODEL || '',
   };
   const mime = file.endsWith('.jpg') || file.endsWith('.jpeg') ? 'image/jpeg' : 'image/png';
-  const req = VP.buildRequest(settings, { base64: fs.readFileSync(file).toString('base64'), mime });
+  const pseudo = process.env.VP_MODE === 'pseudocode';
+  const req = VP.buildRequest(settings, { base64: fs.readFileSync(file).toString('base64'), mime }, pseudo ? VP.PSEUDOCODE_PROMPT : undefined);
   const started = Date.now();
   const res = await fetch(req.url, { method: 'POST', headers: req.headers, body: req.body });
   const text = await res.text();
@@ -31,5 +32,5 @@ const VP = scope.exports;
     console.log(`${settings.format} ${settings.model}: ${VP.describeError(res.status, json, text)} (${secs} s)`);
     process.exit(1);
   }
-  console.log(`===== ${settings.format} ${settings.model} (${secs} s)\n${VP.normalizeMarkdown(VP.parseResponse(settings.format, json))}`);
+  console.log(`===== ${settings.format} ${settings.model} (${secs} s)\n${(pseudo ? VP.normalizePseudocode : VP.normalizeMarkdown)(VP.parseResponse(settings.format, json))}`);
 })();

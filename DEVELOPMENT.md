@@ -31,7 +31,11 @@ node tests/test-core.js
 VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek-flash node tests/live.js some.png
 ```
 
-`VP_FORMAT` 可取 `openai`、`anthropic`、`gemini`；需要时加 `VP_API_KEY`。
+`VP_FORMAT` 可取 `openai`、`anthropic`、`gemini`；需要时加 `VP_API_KEY`；加 `VP_MODE=pseudocode` 测伪代码模式。
+
+经 magpie 用 DeepSeek Flash 时，Anthropic 格式约 1 秒出结果，OpenAI 格式会开启思考，伪代码要 30–100 秒，所以本机 `data.json` 用的是 Anthropic 格式。
+
+`tests/test-core.js` 在 `../pseudocode-suite` 存在时，会用它的解析器检查伪代码输出没有无法识别的行（CI 里没有这个目录，自动跳过）。
 
 本地开发：仓库在 `~/Code/Obsidian/vision-paste`，库里的 `.obsidian/plugins/vision-paste` 是指向它的符号链接；改完 `python3 build.py`，在 Obsidian 里重载插件即可。`data.json`（设置，含 API key）不进仓库。
 
@@ -56,4 +60,5 @@ VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek
 - OpenAI 兼容请求不带 `temperature` / `max_tokens`：一些推理模型会拒绝这些参数。
 - 解析时跳过 Anthropic 的 `thinking` 块和 Gemini 的 `thought` 部分。
 - 占位符带时间戳，结果返回时按文本查找替换，期间用户继续编辑不受影响；找不到就写入剪贴板。
+- 伪代码模式只换提示词和清理函数：`VP.normalizePseudocode` 取出代码块内的内容、按 `\begin{algorithm}` 拆成多个块（没有环境就自动包上），`VP.indentAlgorithmic` 按开/中/闭命令重新缩进（`\Case`/`\Default` 会先关掉上一个 case）。输出格式就是 Pseudocode Suite 保存的格式。
 - `VP.fixInlineMathSpaces` 在一行内从左到右配对单个 `$`，只修以空格开头的配对，所以 `$5 和 $6` 这类价格不会被误改，相邻两个公式中间的文字也不会被吞。

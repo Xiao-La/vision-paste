@@ -13,6 +13,31 @@ VP.DEFAULT_PROMPT = [
   '5. Output only the transcription: no explanations and no code fences.',
 ].join('\n');
 
+VP.PSEUDOCODE_PROMPT = [
+  'Transcribe the algorithm in the image as LaTeX algorithmicx (algpseudocode) code, in this shape:',
+  '\\begin{algorithm}',
+  '\\caption{Title}',
+  '\\begin{algorithmic}',
+  '  \\Procedure{Insertion-Sort}{$A, n$}',
+  '    \\For{$j = 2$ \\To $n$}',
+  '      \\State $\\mathit{key} = A[j]$ \\Comment{a trailing comment}',
+  '      \\While{$i > 0$ and $A[i] > \\mathit{key}$}',
+  '        \\State $i = i - 1$',
+  '      \\EndWhile',
+  '    \\EndFor',
+  '  \\EndProcedure',
+  '\\end{algorithmic}',
+  '\\end{algorithm}',
+  'Rules:',
+  '1. Use only these commands: \\Procedure, \\Function, \\If, \\ElsIf, \\Else, \\For (with \\To or \\DownTo), \\ForAll{$v \\in S$} for for-each loops (the word each is added for you), \\While, \\Repeat ... \\Until{}, \\Loop, each closed by its \\End command; \\State, \\Return, \\Require, \\Ensure, \\Comment{}, \\Call{Name}{$args$}. A comment on a line of its own is \\State \\Comment{...}.',
+  '2. Drop the line numbers. Indent two spaces per nesting level, following the indentation (or begin/end, braces) in the image.',
+  '3. Math goes in $...$. Multi-letter variable names are \\mathit{name}. Use \\le, \\ge, \\ne, \\gets (only if the image shows ←), \\infty, \\lfloor \\rfloor. Write and, or, not as plain words between math runs.',
+  '4. Procedure names in Title-Case with hyphens (INSERTION-SORT becomes Insertion-Sort). Calls go outside math: \\State $x =$ \\Call{Extract-Min}{$Q$}. Constants NIL, TRUE, FALSE are \\textsc{nil}, \\textsc{true}, \\textsc{false}.',
+  '5. Keep the original language of names, comments and plain-text statements. Omit \\caption if the image shows no title. Several algorithms in one image become several algorithm environments.',
+  '6. If the image shows real code (Python, C, Java…), turn it into this pseudocode in the same way.',
+  '7. Output only the LaTeX: no explanations and no code fences.',
+].join('\n');
+
 /** API formats, keyed by settings.format. */
 VP.FORMATS = {
   openai: 'OpenAI compatible (chat completions)',
@@ -40,6 +65,7 @@ VP.DEFAULT_SETTINGS = {
   apiKey: '',
   model: '',
   prompt: VP.DEFAULT_PROMPT,
+  pseudoPrompt: VP.PSEUDOCODE_PROMPT,
   maxSide: 2000,
 };
 
@@ -54,14 +80,14 @@ VP.presetFor = function presetFor(settings) {
 
 /**
  * Build the HTTP request for one image.
- * image: { base64, mime } (mime like 'image/png').
+ * image: { base64, mime } (mime like 'image/png'). prompt: the instruction; defaults to settings.prompt.
  * Returns { url, headers, body } with body already a JSON string.
  */
-VP.buildRequest = function buildRequest(settings, image) {
+VP.buildRequest = function buildRequest(settings, image, prompt) {
   const base = VP.trimSlash(settings.baseUrl);
   const key = String(settings.apiKey || '').trim();
   const model = String(settings.model || '').trim();
-  const prompt = settings.prompt || VP.DEFAULT_PROMPT;
+  prompt = prompt || settings.prompt || VP.DEFAULT_PROMPT;
   const headers = { 'Content-Type': 'application/json' };
 
   if (settings.format === 'anthropic') {
@@ -206,4 +232,89 @@ VP.normalizeMarkdown = function normalizeMarkdown(text) {
   s = s.split('\n').map(VP.fixInlineMathSpaces).join('\n');
   s = s.replace(/\n{3,}/g, '\n\n');
   return s.trim();
+};
+
+/* ------------------------------------------------------------------ */
+/* Pseudocode                                                          */
+/* ------------------------------------------------------------------ */
+
+// algorithmicx commands that open, continue (at the opener's level) and close a block.
+const PSEUDO_OPEN = /^\\(?:Procedure|Function|If|For|ForAll|ForEach|ParFor|While|Repeat|Loop|Switch|Case|Default)\b/;
+const PSEUDO_MIDDLE = /^\\(?:ElsIf|Elif|Else)\b/;
+const PSEUDO_CLOSE = /^\\(?:End(?:Procedure|Function|If|For|While|Loop|Switch|Case)|Until)\b/;
+
+/**
+ * Re-indent the body of one algorithmic environment: two spaces per level, as
+ * Pseudocode Suite writes it. \Default and \Case close an open case first.
+ */
+VP.indentAlgorithmic = function indentAlgorithmic(lines) {
+  const stack = [];
+  return lines.map((raw) => {
+    const line = raw.trim();
+    if (!line) return '';
+    if (/^\\(?:Case|Default)\b/.test(line) && stack[stack.length - 1] === 'Case') stack.pop();
+    if (PSEUDO_CLOSE.test(line)) {
+      if (/^\\EndSwitch\b/.test(line) && stack[stack.length - 1] === 'Case') stack.pop();
+      if (stack.length) stack.pop();
+      return '  '.repeat(stack.length + 1) + line;
+    }
+    if (PSEUDO_MIDDLE.test(line)) return '  '.repeat(Math.max(stack.length, 1)) + line;
+    const out = '  '.repeat(stack.length + 1) + line;
+    const open = line.match(PSEUDO_OPEN);
+    if (open) stack.push(/^\\(?:Case|Default)\b/.test(line) ? 'Case' : 'Block');
+    return out;
+  });
+};
+
+/** One ```pseudo block from the LaTeX of one algorithm (with or without its environments). */
+VP.pseudoBlock = function pseudoBlock(latex) {
+  const lines = latex.split('\n');
+  let caption = '';
+  let numbering = '';
+  const body = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (/^\\(?:begin|end)\{algorithm\}/.test(line)) continue;
+    const opts = line.match(/^\\begin\{algorithmic\}(\[\d+\])?/);
+    if (opts) { numbering = opts[1] || ''; continue; }
+    if (/^\\end\{algorithmic\}/.test(line)) continue;
+    const cap = line.match(/^\\caption\{(.*)\}\s*$/);
+    if (cap && !body.length) { caption = cap[1].trim(); continue; }
+    body.push(raw);
+  }
+  while (body.length && !body[0].trim()) body.shift();
+  while (body.length && !body[body.length - 1].trim()) body.pop();
+  const out = ['```pseudo', '\\begin{algorithm}'];
+  if (caption) out.push(`\\caption{${caption}}`);
+  out.push(`\\begin{algorithmic}${numbering}`, ...VP.indentAlgorithmic(body).filter((l) => l), '\\end{algorithmic}', '\\end{algorithm}', '```');
+  return out.join('\n');
+};
+
+/**
+ * Clean a model's pseudocode answer into ```pseudo blocks for Pseudocode Suite:
+ * drop reasoning, fences and prose around the LaTeX, turn \( \) into $, split
+ * several algorithms into several blocks and re-indent them.
+ */
+VP.normalizePseudocode = function normalizePseudocode(text) {
+  let s = String(text || '').replace(/\r\n/g, '\n');
+  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  // Keep only the inside of code fences when there are any (models add prose around them).
+  const fences = [...s.matchAll(/```[^\n`]*\n([\s\S]*?)\n?```/g)].map((m) => m[1]);
+  if (fences.length) s = fences.join('\n');
+  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
+  // Pseudocode Suite writes "for each" itself.
+  s = s.replace(/\\(ForAll|ForEach)\{\s*(?:each|all)\s+/g, '\\$1{');
+
+  const algorithms = [...s.matchAll(/\\begin\{algorithm\}[\s\S]*?\\end\{algorithm\}/g)].map((m) => m[0]);
+  if (!algorithms.length) {
+    const body = s.match(/\\begin\{algorithmic\}[\s\S]*?\\end\{algorithmic\}/g);
+    if (body) algorithms.push(...body);
+    else if (/^\s*\\[A-Z]/m.test(s)) {
+      // Bare commands: keep the lines from the first command on.
+      const lines = s.split('\n');
+      const first = lines.findIndex((l) => /^\s*\\[A-Za-z]/.test(l));
+      algorithms.push(lines.slice(first).join('\n'));
+    }
+  }
+  return algorithms.map(VP.pseudoBlock).filter((b) => /\\(?:State|Procedure|Function|If|For|While|Repeat|Loop|Return|Require|Ensure)\b/.test(b)).join('\n\n');
 };

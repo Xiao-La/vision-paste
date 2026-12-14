@@ -83,5 +83,42 @@ eq(VP.presetFor({ format: 'openai', baseUrl: 'http://127.0.0.1:3425/v1' }), null
 eq(new Set(VP.PRESETS.map((p) => p.id)).size, VP.PRESETS.length, 'preset ids unique');
 eq(VP.PRESETS.every((p) => p.format in VP.FORMATS), true, 'preset formats valid');
 
+// ---- normalizePseudocode ----
+const P = VP.normalizePseudocode;
+const wrap = (...body) => ['```pseudo', '\\begin{algorithm}', ...body, '\\end{algorithm}', '```'].join('\n');
+eq(P('Here it is:\n```latex\n\\begin{algorithm}\n\\caption{排序}\n\\begin{algorithmic}\n\\Procedure{Sort}{$A$}\n\\For{$i = 1$ \\To $n$}\n\\State $x = 1$\n\\EndFor\n\\EndProcedure\n\\end{algorithmic}\n\\end{algorithm}\n```\nDone.'),
+  wrap('\\caption{排序}', '\\begin{algorithmic}', '  \\Procedure{Sort}{$A$}', '    \\For{$i = 1$ \\To $n$}', '      \\State $x = 1$', '    \\EndFor', '  \\EndProcedure', '\\end{algorithmic}'),
+  'prose and fence dropped, caption kept, re-indented');
+eq(P('\\If{$a$}\n\\State $x$\n\\ElsIf{$b$}\n\\State $y$\n\\Else\n\\State $z$\n\\EndIf\n\\Return \\(x\\)'),
+  wrap('\\begin{algorithmic}', '  \\If{$a$}', '    \\State $x$', '  \\ElsIf{$b$}', '    \\State $y$', '  \\Else', '    \\State $z$', '  \\EndIf', '  \\Return $x$', '\\end{algorithmic}'),
+  'bare commands wrapped, else branches at the if level, \\( \\) to $');
+eq(P('\\begin{algorithmic}[1]\n\\Repeat\n\\State $i = i + 1$\n\\Until{$i > n$}\n\\end{algorithmic}'),
+  wrap('\\begin{algorithmic}[1]', '  \\Repeat', '    \\State $i = i + 1$', '  \\Until{$i > n$}', '\\end{algorithmic}'),
+  'algorithmic only: numbering option kept, repeat closed by until');
+eq(P('\\begin{algorithm}\\begin{algorithmic}\n\\State $a$\n\\end{algorithmic}\\end{algorithm}\n\n\\begin{algorithm}\n\\begin{algorithmic}\n\\State $b$\n\\end{algorithmic}\n\\end{algorithm}').split('```pseudo').length - 1, 2,
+  'two algorithms become two blocks');
+eq(P('\\Switch{$x$}\n\\Case{$1$}\n\\State $a$\n\\Case{$2$}\n\\State $b$\n\\Default\n\\State $c$\n\\EndSwitch\n\\State $d$'),
+  wrap('\\begin{algorithmic}', '  \\Switch{$x$}', '    \\Case{$1$}', '      \\State $a$', '    \\Case{$2$}', '      \\State $b$', '    \\Default', '      \\State $c$', '  \\EndSwitch', '  \\State $d$', '\\end{algorithmic}'),
+  'switch cases without \\EndCase');
+eq(P('\\ForAll{each vertex $v \\in V$}\n\\State $x$\n\\EndFor').split('\n')[3], '  \\ForAll{vertex $v \\in V$}', 'a leading "each" in \\ForAll is dropped');
+eq(P('Sorry, I cannot read this image.'), '', 'no pseudocode in the answer');
+eq(P('<think>\\State x</think>'), '', 'reasoning ignored');
+eq(VP.fitIntoLine(P('\\State $x$'), 'abc', 'def').startsWith('\n```pseudo'), true, 'block inserted mid-line starts on a new line');
+eq(JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, baseUrl: 'u', model: 'm' }, { base64: 'AA', mime: 'image/png' }, 'PSEUDO').body).messages[0].content[0].text, 'PSEUDO', 'prompt argument overrides settings.prompt');
+eq(JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, baseUrl: 'u', model: 'm' }, { base64: 'AA', mime: 'image/png' }).body).messages[0].content[0].text, VP.DEFAULT_PROMPT, 'settings.prompt is the default');
+
+// Every block the normalizer writes must parse in Pseudocode Suite without raw (unknown) lines.
+const psDir = path.join(__dirname, '..', '..', 'pseudocode-suite', 'src');
+if (fs.existsSync(psDir)) {
+  const ps = { exports: {} };
+  new Function('module', `${fs.readFileSync(path.join(psDir, 'core.js'), 'utf8')}\nmodule.exports = PS;`)(ps);
+  const PS = ps.exports;
+  const sample = P('\\begin{algorithm}\n\\caption{Heap}\n\\begin{algorithmic}\n\\Procedure{Max-Heapify}{$A, i$}\n\\State $l =$ \\Call{Left}{$i$}\n\\If{$l \\le n$ and $A[l] > A[i]$}\n\\State $\\mathit{largest} = l$ \\Comment{左孩子}\n\\Else\n\\State $\\mathit{largest} = i$\n\\EndIf\n\\While{$x \\ne \\textsc{nil}$}\n\\State $x = x.\\mathit{next}$\n\\EndWhile\n\\EndProcedure\n\\end{algorithmic}\n\\end{algorithm}');
+  const model = PS.parseLatex(sample.replace(/^```pseudo\n|\n```$/g, ''));
+  let raw = 0;
+  PS.walk(model.nodes, (n) => { if (n.type === 'raw') raw++; });
+  eq([model.caption, model.nodes.length, raw], ['Heap', 1, 0], 'Pseudocode Suite parses the block');
+}
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
