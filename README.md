@@ -4,6 +4,8 @@ Paste a screenshot of lecture slides, a textbook page or a formula, and get Mark
 
 A screenshot of an algorithm (CLRS-style pseudocode, LaTeX `algorithmic`, or code in Python, C, Java…) can also be pasted as a ` ```pseudo ` block for the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin, and a screenshot of an array, tree, graph, automaton or table can be redrawn as an editable figure in the [Figure Suite](https://community.obsidian.md/plugins/figure-suite) plugin.
 
+**Paste image (detect type)** picks one of these for you, and images already pasted into your notes can be transcribed in place.
+
 It also **pastes answers from AI chats** without losing formulas: select an answer in ChatGPT, DeepSeek, Claude, Gemini, Qwen, Doubao or Zhihu, copy, paste, and the formulas arrive as `$…$` / `$$…$$` LaTeX instead of garbled text. Text copied with a chat's copy button gets its formatting fixed too. This part works offline.
 
 The image is transcribed by a vision model of your choice, through any of the common API formats:
@@ -21,6 +23,7 @@ The image is transcribed by a vision model of your choice, through any of the co
 | Paste image as Markdown | a vision model API (see Settings) |
 | Paste image as pseudocode | a vision model API, **and the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin** to render the ` ```pseudo ` blocks (without it they show as plain code) |
 | Paste image as figure | a vision model API, **and the [Figure Suite](https://community.obsidian.md/plugins/figure-suite) plugin, version 1.2.0 or later** (the command does nothing without it) |
+| Detect type, and transcribing images already in a note | a vision model API; choosing pseudocode or figures needs the plugin for each, as above |
 | Pasting from AI chats | nothing: it works offline |
 
 Both suites are separate plugins by the same author; install them from **Settings → Community plugins → Browse**. The settings tab shows whether each one is enabled.
@@ -28,8 +31,8 @@ Both suites are separate plugins by the same author; install them from **Setting
 ## Getting started
 
 1. Open **Settings → Vision Paste**. Pick a **Preset** (or choose the API format and type the base URL yourself), then fill in the **API key** and a **Model** that accepts images.
-2. Bind a hotkey to **Vision Paste: Paste clipboard image as Markdown** (and to **…as pseudocode** or **…as figure** if you use them) in **Settings → Hotkeys** (the plugin sets none).
-3. Copy a screenshot to the clipboard (on macOS, <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>), put the cursor in a note and press your hotkey, or right-click and choose **Paste image as Markdown**.
+2. Bind a hotkey to **Vision Paste: Paste clipboard image (detect type)**, or to **…as Markdown**, **…as pseudocode** and **…as figure** if you'd rather choose yourself, in **Settings → Hotkeys** (the plugin sets none).
+3. Copy a screenshot to the clipboard (on macOS, <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>), put the cursor in a note and press your hotkey, or right-click and choose **Paste image (detect type)**.
 
 A placeholder (“⏳ Transcribing image…”) marks the spot while the model works; you can keep editing elsewhere. When the answer arrives it replaces the placeholder. If you deleted the placeholder in the meantime, the result goes to the clipboard instead.
 
@@ -44,6 +47,22 @@ $$
 
 对于均匀带电球体，当 $r<R$ 时有 $E=\frac{\rho r}{3\varepsilon_0}$，其中 …
 ```
+
+## Detect type
+
+**Paste clipboard image (detect type)** first asks the model, in one short request (about a second with a fast model), whether the image is mostly text, an algorithm in pseudocode, or a figure, and then does what the matching command would do:
+
+- **text**: slides, book pages, formulas, tables, program code, and pages that mix text with small pictures → Markdown;
+- **pseudocode** → a ` ```pseudo ` block, offered only when Pseudocode Suite is enabled;
+- **figure**: a diagram that is the whole image, such as a tree, graph, array or automaton → Figure Suite's panel, offered only when Figure Suite 1.2.0 or later is enabled.
+
+Without either suite it skips the question and transcribes as Markdown. The notice says what it decided; if it guessed wrong, run the specific command instead.
+
+## Images already in a note
+
+Screenshots you pasted into notes earlier can be transcribed in place. Put the cursor on an image embed (`![[Pasted image ….png]]`, `![](img/slide.png)`, or a web image `![](https://…)`) and run **Transcribe image at cursor (detect type)**, or right-click → **Transcribe this image (detect type)**. **…as Markdown**, **…as pseudocode** and **Redraw image at cursor as figure** do one kind only. These commands appear in the command palette only while the cursor is on an image.
+
+By default the image stays and the result goes below it as a paragraph of its own. Set **Images already in a note** to **Replace the image** to swap the image for the result; for figures, Figure Suite's **Insert** then replaces the image (closing its panel leaves the image alone). PNG, JPEG, WebP, GIF, BMP and AVIF are supported.
 
 ## Pasting pseudocode
 
@@ -131,6 +150,7 @@ Code blocks, inline code and front matter are never changed, and nothing happens
 | Pseudocode prompt | The same for **Paste clipboard image as pseudocode**: which `algorithmicx` commands to use and how to write names, calls and constants. |
 | Figure prompt | The instruction for **Paste clipboard image as figure**. Figure Suite's syntax reference is appended automatically. |
 | Let the model think first | For figures; on by default. |
+| Images already in a note | For **Transcribe image at cursor**: keep the image and put the result below it (default), or replace the image. |
 
 The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` and `$$`, `$ x $` becomes `$x$` (Obsidian does not render the padded form), a code fence around the whole answer and `<think>` blocks are removed.
 

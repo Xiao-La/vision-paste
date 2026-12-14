@@ -80,6 +80,7 @@ VP.DEFAULT_SETTINGS = {
   maxSide: 2000,
   figurePrompt: VP.FIGURE_PROMPT,
   figureThinking: true,
+  embedAction: 'below',
   pasteMath: true,
   fixOnPaste: false,
 };
@@ -237,6 +238,14 @@ VP.fitIntoLine = function fitIntoLine(text, before, after) {
   let out = text;
   if (before && !before.endsWith('\n')) out = `\n${out}`;
   if (after && !after.startsWith('\n')) out = `${out}\n`;
+  return out;
+};
+
+/** Keep inserted text a block of its own: a blank line before and after it, unless it is at the start or end. */
+VP.fitAsBlock = function fitAsBlock(text, before, after) {
+  let out = text;
+  if (before && !before.endsWith('\n\n')) out = (before.endsWith('\n') ? '\n' : '\n\n') + out;
+  if (after && !after.startsWith('\n\n')) out += after.startsWith('\n') ? '\n' : '\n\n';
   return out;
 };
 
@@ -527,4 +536,79 @@ VP.normalizeFigureSource = function normalizeFigureSource(text) {
   const first = lines.findIndex((l) => FIGURE_BLOCK.test(l));
   if (first < 0) return '';
   return lines.slice(first).map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+};
+
+/* ------------------------------------------------------------------ */
+/* Images already in a note                                            */
+/* ------------------------------------------------------------------ */
+
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
+
+VP.isImagePath = (path) => IMAGE_EXT.test(String(path || '').split(/[?#]/)[0]);
+
+/**
+ * Image embeds on one line of Markdown: ![[name.png|300]] and ![alt](path "title").
+ * Returns [{ from, to, link, external }] with link decoded and stripped of size, heading and title.
+ */
+VP.findImageEmbeds = function findImageEmbeds(line) {
+  const out = [];
+  const text = String(line || '');
+  for (const m of text.matchAll(/!\[\[([^\]|#^]+)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]/g)) {
+    const link = m[1].trim();
+    if (VP.isImagePath(link)) out.push({ from: m.index, to: m.index + m[0].length, link, external: false });
+  }
+  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) {
+    let link = (m[1] || m[2]).trim();
+    const external = /^https?:\/\//i.test(link);
+    if (!external) { try { link = decodeURIComponent(link); } catch (e) { /* keep as written */ } }
+    if (external || VP.isImagePath(link)) out.push({ from: m.index, to: m.index + m[0].length, link, external });
+  }
+  return out.sort((a, b) => a.from - b.from);
+};
+
+/** The embed the cursor (column ch) is on or next to; with none touching it, the only one on the line. */
+VP.pickEmbed = function pickEmbed(embeds, ch) {
+  const hit = embeds.find((e) => ch >= e.from && ch <= e.to);
+  if (hit) return hit;
+  return embeds.length === 1 ? embeds[0] : null;
+};
+
+/** Resolve a relative link (./a.png, ../img/a.png, img/a.png) against the folder of the note. */
+VP.joinPath = function joinPath(folder, link) {
+  const parts = link.startsWith('/') ? [] : String(folder || '').split('/').filter(Boolean);
+  for (const p of link.split('/')) {
+    if (!p || p === '.') continue;
+    if (p === '..') parts.pop();
+    else parts.push(p);
+  }
+  return parts.join('/');
+};
+
+/* ------------------------------------------------------------------ */
+/* Detecting what an image shows                                       */
+/* ------------------------------------------------------------------ */
+
+const KIND_WORDS = {
+  markdown: ['text', 'text: slides, a page of a book or paper, notes, formulas, tables, program code, or a mix of text with small pictures'],
+  pseudocode: ['pseudocode', 'pseudocode: an algorithm written as pseudocode (CLRS style, LaTeX algorithmic, numbered steps with if/while/for). Real program code in a language like Python or C is text, not pseudocode'],
+  figure: ['figure', 'figure: a diagram that is the whole point of the image, such as an array with pointers, a tree, a graph, an automaton, a linked list, a stack or queue, a DP table grid, a Venn diagram, a timeline or a function plot'],
+};
+
+/** kinds: the modes on offer, e.g. ['markdown', 'pseudocode', 'figure']. */
+VP.detectPrompt = function detectPrompt(kinds) {
+  const list = kinds.map((k) => `- ${KIND_WORDS[k][1]}`).join('\n');
+  return 'What does this image mainly show? Answer with exactly one word from this list:\n'
+    + `${list}\n`
+    + 'If it mixes kinds, answer text, unless one algorithm or one diagram takes up nearly all of the image (a title or caption may come with it).';
+};
+
+/** The mode named in a detection answer; markdown when none of the offered words appears. */
+VP.parseKind = function parseKind(answer, kinds) {
+  const s = String(answer || '').replace(/<think>[\s\S]*?<\/think>/gi, '').toLowerCase();
+  let best = null;
+  for (const k of kinds) {
+    const i = s.search(new RegExp(`\\b${KIND_WORDS[k][0]}\\b`));
+    if (i >= 0 && (!best || i < best.i)) best = { k, i };
+  }
+  return best ? best.k : 'markdown';
 };

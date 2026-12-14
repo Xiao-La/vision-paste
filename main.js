@@ -94,6 +94,7 @@ VP.DEFAULT_SETTINGS = {
   maxSide: 2000,
   figurePrompt: VP.FIGURE_PROMPT,
   figureThinking: true,
+  embedAction: 'below',
   pasteMath: true,
   fixOnPaste: false,
 };
@@ -251,6 +252,14 @@ VP.fitIntoLine = function fitIntoLine(text, before, after) {
   let out = text;
   if (before && !before.endsWith('\n')) out = `\n${out}`;
   if (after && !after.startsWith('\n')) out = `${out}\n`;
+  return out;
+};
+
+/** Keep inserted text a block of its own: a blank line before and after it, unless it is at the start or end. */
+VP.fitAsBlock = function fitAsBlock(text, before, after) {
+  let out = text;
+  if (before && !before.endsWith('\n\n')) out = (before.endsWith('\n') ? '\n' : '\n\n') + out;
+  if (after && !after.startsWith('\n\n')) out += after.startsWith('\n') ? '\n' : '\n\n';
   return out;
 };
 
@@ -543,6 +552,81 @@ VP.normalizeFigureSource = function normalizeFigureSource(text) {
   return lines.slice(first).map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 };
 
+/* ------------------------------------------------------------------ */
+/* Images already in a note                                            */
+/* ------------------------------------------------------------------ */
+
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
+
+VP.isImagePath = (path) => IMAGE_EXT.test(String(path || '').split(/[?#]/)[0]);
+
+/**
+ * Image embeds on one line of Markdown: ![[name.png|300]] and ![alt](path "title").
+ * Returns [{ from, to, link, external }] with link decoded and stripped of size, heading and title.
+ */
+VP.findImageEmbeds = function findImageEmbeds(line) {
+  const out = [];
+  const text = String(line || '');
+  for (const m of text.matchAll(/!\[\[([^\]|#^]+)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]/g)) {
+    const link = m[1].trim();
+    if (VP.isImagePath(link)) out.push({ from: m.index, to: m.index + m[0].length, link, external: false });
+  }
+  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) {
+    let link = (m[1] || m[2]).trim();
+    const external = /^https?:\/\//i.test(link);
+    if (!external) { try { link = decodeURIComponent(link); } catch (e) { /* keep as written */ } }
+    if (external || VP.isImagePath(link)) out.push({ from: m.index, to: m.index + m[0].length, link, external });
+  }
+  return out.sort((a, b) => a.from - b.from);
+};
+
+/** The embed the cursor (column ch) is on or next to; with none touching it, the only one on the line. */
+VP.pickEmbed = function pickEmbed(embeds, ch) {
+  const hit = embeds.find((e) => ch >= e.from && ch <= e.to);
+  if (hit) return hit;
+  return embeds.length === 1 ? embeds[0] : null;
+};
+
+/** Resolve a relative link (./a.png, ../img/a.png, img/a.png) against the folder of the note. */
+VP.joinPath = function joinPath(folder, link) {
+  const parts = link.startsWith('/') ? [] : String(folder || '').split('/').filter(Boolean);
+  for (const p of link.split('/')) {
+    if (!p || p === '.') continue;
+    if (p === '..') parts.pop();
+    else parts.push(p);
+  }
+  return parts.join('/');
+};
+
+/* ------------------------------------------------------------------ */
+/* Detecting what an image shows                                       */
+/* ------------------------------------------------------------------ */
+
+const KIND_WORDS = {
+  markdown: ['text', 'text: slides, a page of a book or paper, notes, formulas, tables, program code, or a mix of text with small pictures'],
+  pseudocode: ['pseudocode', 'pseudocode: an algorithm written as pseudocode (CLRS style, LaTeX algorithmic, numbered steps with if/while/for). Real program code in a language like Python or C is text, not pseudocode'],
+  figure: ['figure', 'figure: a diagram that is the whole point of the image, such as an array with pointers, a tree, a graph, an automaton, a linked list, a stack or queue, a DP table grid, a Venn diagram, a timeline or a function plot'],
+};
+
+/** kinds: the modes on offer, e.g. ['markdown', 'pseudocode', 'figure']. */
+VP.detectPrompt = function detectPrompt(kinds) {
+  const list = kinds.map((k) => `- ${KIND_WORDS[k][1]}`).join('\n');
+  return 'What does this image mainly show? Answer with exactly one word from this list:\n'
+    + `${list}\n`
+    + 'If it mixes kinds, answer text, unless one algorithm or one diagram takes up nearly all of the image (a title or caption may come with it).';
+};
+
+/** The mode named in a detection answer; markdown when none of the offered words appears. */
+VP.parseKind = function parseKind(answer, kinds) {
+  const s = String(answer || '').replace(/<think>[\s\S]*?<\/think>/gi, '').toLowerCase();
+  let best = null;
+  for (const k of kinds) {
+    const i = s.search(new RegExp(`\\b${KIND_WORDS[k][0]}\\b`));
+    if (i >= 0 && (!best || i < best.i)) best = { k, i };
+  }
+  return best ? best.k : 'markdown';
+};
+
 // Clipboard HTML from AI chats and web pages: recover each formula's TeX source
 // (KaTeX's annotation, MathJax / MathML, data attributes), drop copy buttons and
 // code-block banners, then let Obsidian turn the rest into Markdown.
@@ -795,7 +879,33 @@ async function writeClipboardText(text) {
   }
 }
 
-/** Read the first image on the clipboard, downscaled so its longer side is at most maxSide. */
+const SENDABLE = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif' };
+
+/** Scale an image so its longer side is at most maxSide, and re-encode formats the APIs refuse (BMP, AVIF) as PNG. */
+async function prepareImage(blob, maxSide) {
+  let mime = blob.type || 'image/png';
+  const sendable = SENDABLE.includes(mime);
+  if (maxSide > 0 || !sendable) {
+    const bitmap = await createImageBitmap(blob);
+    const longest = Math.max(bitmap.width, bitmap.height);
+    const scale = maxSide > 0 && longest > maxSide ? maxSide / longest : 1;
+    if (scale < 1 || !sendable) {
+      const canvas = activeDocument.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      mime = 'image/png';
+    }
+    bitmap.close();
+  }
+  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
+}
+
+/** Read the first image on the clipboard, prepared for sending; null when there is none. */
 async function readClipboardImage(maxSide) {
   let blob = null;
   let items = null;
@@ -817,27 +927,7 @@ async function readClipboardImage(maxSide) {
       if (type) { blob = await item.getType(type); break; }
     }
   }
-  if (!blob) return null;
-
-  let mime = blob.type || 'image/png';
-  if (maxSide > 0) {
-    const bitmap = await createImageBitmap(blob);
-    const longest = Math.max(bitmap.width, bitmap.height);
-    if (longest > maxSide) {
-      const scale = maxSide / longest;
-      const canvas = activeDocument.createElement('canvas');
-      canvas.width = Math.round(bitmap.width * scale);
-      canvas.height = Math.round(bitmap.height * scale);
-      const ctx = canvas.getContext('2d');
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      mime = 'image/png';
-    }
-    bitmap.close();
-  }
-  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mime)) mime = 'image/png';
-  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
+  return blob ? prepareImage(blob, maxSide) : null;
 }
 
 /** The clipboard's HTML and plain text (either may be empty), or null when it holds neither. */
@@ -876,50 +966,97 @@ function cursorInCode(editor) {
 
 const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
 
+const KIND_LABEL = { markdown: 'text', pseudocode: 'pseudocode', figure: 'a figure' };
+
+/** The image embed at the editor's cursor: { embed, line, text } or null. */
+function embedAtCursor(editor) {
+  const cur = editor.getCursor('from');
+  const text = editor.getLine(cur.line);
+  const embed = VP.pickEmbed(VP.findImageEmbeds(text), cur.ch);
+  return embed ? { embed, line: cur.line, text: text.slice(embed.from, embed.to) } : null;
+}
+
 class VisionPastePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
 
     this.addCommand({
+      id: 'paste-image-auto',
+      name: 'Paste clipboard image (detect type)',
+      editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'auto', false),
+    });
+
+    this.addCommand({
       id: 'paste-image-as-markdown',
       name: 'Paste clipboard image as Markdown',
-      editorCallback: (editor) => this.pasteImage(editor, 'markdown'),
+      editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'markdown', false),
     });
 
     this.addCommand({
       id: 'paste-image-as-pseudocode',
       name: 'Paste clipboard image as pseudocode (needs Pseudocode Suite)',
-      editorCallback: (editor) => this.pasteImage(editor, 'pseudocode'),
+      editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'pseudocode', false),
     });
 
-    this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor) => {
+    this.addCommand({
+      id: 'paste-image-as-figure',
+      name: 'Paste clipboard image as figure (needs Figure Suite)',
+      editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'figure', false),
+    });
+
+    // The same for an image already in the note, shown only when the cursor is on one.
+    const embedCommands = [
+      ['auto', 'Transcribe image at cursor (detect type)'],
+      ['markdown', 'Transcribe image at cursor as Markdown'],
+      ['pseudocode', 'Transcribe image at cursor as pseudocode (needs Pseudocode Suite)'],
+      ['figure', 'Redraw image at cursor as figure (needs Figure Suite)'],
+    ];
+    for (const [mode, name] of embedCommands) {
+      this.addCommand({
+        id: `transcribe-embed-${mode}`,
+        name,
+        editorCheckCallback: (checking, editor, ctx) => {
+          if (!embedAtCursor(editor)) return false;
+          if (!checking) this.runImage(editor, ctx, mode, true);
+          return true;
+        },
+      });
+    }
+
+    this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, info) => {
+      if (embedAtCursor(editor)) {
+        menu.addItem((item) => item
+          .setTitle('Transcribe this image (detect type)')
+          .setIcon('scan-text')
+          .setSection('clipboard')
+          .onClick(() => this.runImage(editor, info, 'auto', true)));
+      }
+      menu.addItem((item) => item
+        .setTitle('Paste image (detect type)')
+        .setIcon('scan-text')
+        .setSection('clipboard')
+        .onClick(() => this.runImage(editor, info, 'auto', false)));
       menu.addItem((item) => item
         .setTitle('Paste image as Markdown')
         .setIcon('scan-text')
         .setSection('clipboard')
-        .onClick(() => this.pasteImage(editor, 'markdown')));
+        .onClick(() => this.runImage(editor, info, 'markdown', false)));
       menu.addItem((item) => item
         .setTitle('Paste image as pseudocode (Pseudocode Suite)')
         .setIcon('square-code')
         .setSection('clipboard')
-        .onClick(() => this.pasteImage(editor, 'pseudocode')));
+        .onClick(() => this.runImage(editor, info, 'pseudocode', false)));
       menu.addItem((item) => item
         .setTitle('Paste image as figure (Figure Suite)')
         .setIcon('shapes')
         .setSection('clipboard')
-        .onClick(() => this.pasteFigure(editor)));
+        .onClick(() => this.runImage(editor, info, 'figure', false)));
       menu.addItem((item) => item
         .setTitle('Paste AI chat text')
         .setIcon('clipboard-check')
         .setSection('clipboard')
         .onClick(() => this.pasteAiText(editor)));
     }));
-
-    this.addCommand({
-      id: 'paste-image-as-figure',
-      name: 'Paste clipboard image as figure (needs Figure Suite)',
-      editorCallback: (editor) => this.pasteFigure(editor),
-    });
 
     this.addCommand({
       id: 'paste-ai-text',
@@ -1023,22 +1160,57 @@ class VisionPastePlugin extends Plugin {
     return plugin && plugin.api && plugin.api.version >= 1 ? plugin.api : null;
   }
 
-  /** Check the settings and read the clipboard image; shows a notice and returns null when it cannot go on. */
-  async clipboardImageForModel() {
-    const s = this.settings;
-    if (!VP.trimSlash(s.baseUrl) || !String(s.model).trim()) {
-      new Notice('Vision Paste: set the API base URL and model in the plugin settings first.');
-      return null;
+  /** Figure Suite's API, or null after telling the user what to install. */
+  figureSuiteOrNotice() {
+    const api = this.figureSuite();
+    if (!api) {
+      new Notice(this.pluginEnabled('figure-suite')
+        ? 'Redrawing as a figure needs Figure Suite 1.2.0 or later. Update it in Settings → Community plugins.'
+        : 'Redrawing as a figure needs the Figure Suite plugin. Install and enable it from Settings → Community plugins.', 8000);
     }
-    let image;
-    try {
-      image = await readClipboardImage(Number(s.maxSide) || 0);
-    } catch (err) {
-      new Notice(`Vision Paste: ${err.message || err}`, 8000);
-      return null;
+    return api;
+  }
+
+  /** The modes "detect type" may choose: pseudocode and figures only when their plugin is there to show them. */
+  detectableKinds() {
+    const kinds = ['markdown'];
+    if (this.pluginEnabled('pseudocode-suite')) kinds.push('pseudocode');
+    if (this.figureSuite()) kinds.push('figure');
+    return kinds;
+  }
+
+  /** Find a linked image in the vault: by Obsidian's link resolution, then as a path relative to the note. */
+  resolveImage(link, sourcePath) {
+    const { metadataCache, vault } = this.app;
+    let file = metadataCache.getFirstLinkpathDest(link, sourcePath || '');
+    if (!file) {
+      const folder = sourcePath && sourcePath.includes('/') ? sourcePath.slice(0, sourcePath.lastIndexOf('/')) : '';
+      file = vault.getAbstractFileByPath(VP.joinPath(folder, link));
     }
-    if (!image) new Notice('There is no image on the clipboard.');
-    return image;
+    return file && typeof file.extension === 'string' ? file : null;
+  }
+
+  /** Read an embedded image (vault file or web address), prepared for sending. */
+  async loadEmbedImage(embed, sourcePath) {
+    const maxSide = Number(this.settings.maxSide) || 0;
+    if (embed.external) {
+      let res;
+      try {
+        res = await requestUrl({ url: embed.link, throw: false });
+      } catch (err) {
+        throw new Error(`Could not download ${embed.link}.`);
+      }
+      if (res.status < 200 || res.status >= 300) throw new Error(`Downloading ${embed.link} failed (HTTP ${res.status}).`);
+      const header = Object.entries(res.headers || {}).find(([k]) => k.toLowerCase() === 'content-type');
+      const ext = (embed.link.split(/[?#]/)[0].match(/\.(\w+)$/) || [])[1];
+      const type = (header && String(header[1]).split(';')[0].trim()) || MIME[String(ext).toLowerCase()] || 'image/png';
+      if (!type.startsWith('image/')) throw new Error(`${embed.link} is not an image.`);
+      return prepareImage(new Blob([res.arrayBuffer], { type }), maxSide);
+    }
+    const file = this.resolveImage(embed.link, sourcePath);
+    if (!file) throw new Error(`Could not find ${embed.link} in the vault.`);
+    const data = await this.app.vault.readBinary(file);
+    return prepareImage(new Blob([data], { type: MIME[file.extension.toLowerCase()] || 'image/png' }), maxSide);
   }
 
   /** Send one image and prompt to the configured API; resolves to the answer text. */
@@ -1057,96 +1229,176 @@ class VisionPastePlugin extends Plugin {
     return VP.parseResponse(s.format, json);
   }
 
-  /**
-   * Redraw a screenshot of a figure as Figure Suite source and open it in
-   * Figure Suite's panel, where Insert puts the figure at the cursor.
-   */
-  async pasteFigure(editor) {
-    const api = this.figureSuite();
-    if (!api) {
-      new Notice(this.pluginEnabled('figure-suite')
-        ? 'Paste as figure needs Figure Suite 1.2.0 or later. Update it in Settings → Community plugins.'
-        : 'Paste as figure needs the Figure Suite plugin. Install and enable it from Settings → Community plugins.', 8000);
-      return;
-    }
-    const image = await this.clipboardImageForModel();
-    if (!image) return;
-
-    const started = Date.now();
-    const progress = new Notice('Redrawing the figure…', 0);
-    try {
-      const instruction = this.settings.figurePrompt || VP.FIGURE_PROMPT;
-      const reference = api.syntaxReference('en');
-      const think = { think: !!this.settings.figureThinking };
-      let source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
-      if (!source && think.think) {
-        // Some models think until they run out of tokens; ask once more without thinking.
-        progress.setMessage('Redrawing the figure (without thinking)…');
-        think.think = false;
-        source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
-      }
-      if (!source) throw new Error('The model did not return figure source.');
-      let errors = (await api.check(source)).filter((e) => !e.warn);
-      if (errors.length) {
-        // One more try with Figure Suite's error messages.
-        progress.setMessage('Fixing the figure source…');
-        const retry = VP.normalizeFigureSource(await this.askModel(image, VP.figureRetryPrompt(instruction, reference, source, errors), think));
-        if (retry) {
-          const retryErrors = (await api.check(retry)).filter((e) => !e.warn);
-          if (retryErrors.length <= errors.length) { source = retry; errors = retryErrors; }
-        }
-      }
-      progress.hide();
-      await api.open(source);
-      const secs = ((Date.now() - started) / 1000).toFixed(1);
-      new Notice(errors.length
-        ? `Figure source ready in ${secs} s; Figure Suite reports ${errors.length} problem(s) to fix in the panel.`
-        : `Figure source ready in ${secs} s. Compare the preview with your screenshot, then press Insert.`, 6000);
-    } catch (err) {
-      progress.hide();
-      new Notice(`Vision Paste: ${err.message || err}`, 8000);
-      console.error('[vision-paste]', err);
-    }
+  /** Ask which kind of image this is; skips the request when only one kind is on offer. */
+  async detectKind(image) {
+    const kinds = this.detectableKinds();
+    if (kinds.length === 1) return kinds[0];
+    return VP.parseKind(await this.askModel(image, VP.detectPrompt(kinds)), kinds);
   }
 
-  /** mode: 'markdown' (text and math) or 'pseudocode' (a ```pseudo block for Pseudocode Suite). */
-  async pasteImage(editor, mode) {
-    const pseudo = mode === 'pseudocode';
-    const s = this.settings;
-    const image = await this.clipboardImageForModel();
-    if (!image) return;
+  /** Figure Suite source for an image: one retry with Figure Suite's error messages, one without thinking if thinking yields nothing. */
+  async figureSource(api, image, progress) {
+    const instruction = this.settings.figurePrompt || VP.FIGURE_PROMPT;
+    const reference = api.syntaxReference('en');
+    const think = { think: !!this.settings.figureThinking };
+    let source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
+    if (!source && think.think) {
+      // Some models think until they run out of tokens; ask once more without thinking.
+      progress.setMessage('Redrawing the figure (without thinking)…');
+      think.think = false;
+      source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
+    }
+    if (!source) throw new Error('The model did not return figure source.');
+    let errors = (await api.check(source)).filter((e) => !e.warn);
+    if (errors.length) {
+      progress.setMessage('Fixing the figure source…');
+      const retry = VP.normalizeFigureSource(await this.askModel(image, VP.figureRetryPrompt(instruction, reference, source, errors), think));
+      if (retry) {
+        const retryErrors = (await api.check(retry)).filter((e) => !e.warn);
+        if (retryErrors.length <= errors.length) { source = retry; errors = retryErrors; }
+      }
+    }
+    return { source, errors };
+  }
 
-    // Insert a placeholder and replace it when the answer arrives, so the user can keep writing.
+  /**
+   * Turn an image into note content.
+   * mode: 'auto' (ask the model what it shows), 'markdown', 'pseudocode' or 'figure'.
+   * fromEmbed: use the image embed at the cursor instead of the clipboard. The result goes
+   * below it, or replaces it when "embedAction" is "replace".
+   * Text results go where a placeholder was put, so the user can keep writing meanwhile;
+   * figures open in Figure Suite's panel, whose Insert puts them at the same place.
+   */
+  async runImage(editor, ctx, mode, fromEmbed) {
+    const s = this.settings;
+    if (!VP.trimSlash(s.baseUrl) || !String(s.model).trim()) {
+      new Notice('Vision Paste: set the API base URL and model in the plugin settings first.');
+      return;
+    }
+    let api = null;
+    if (mode === 'figure') {
+      api = this.figureSuiteOrNotice();
+      if (!api) return;
+    }
+
+    let image;
+    let at = null;
+    try {
+      if (fromEmbed) {
+        at = embedAtCursor(editor);
+        if (!at) {
+          new Notice('Put the cursor on an image in the note, such as ![[screenshot.png]].');
+          return;
+        }
+        image = await this.loadEmbedImage(at.embed, ctx && ctx.file ? ctx.file.path : '');
+      } else {
+        image = await readClipboardImage(Number(s.maxSide) || 0);
+        if (!image) {
+          new Notice('There is no image on the clipboard.');
+          return;
+        }
+      }
+    } catch (err) {
+      new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      return;
+    }
+
+    // Mark where the result goes: at the cursor, or on its own paragraph below the embed.
+    const replaceEmbed = !!at && s.embedAction === 'replace';
     const tag = `${PLACEHOLDER_PREFIX} (${Date.now().toString(36)})`;
-    editor.replaceSelection(tag);
-    const replaceTag = (text) => {
+    const sep = at ? '\n\n' : '';
+    if (at) {
+      const end = { line: at.line, ch: editor.getLine(at.line).length };
+      editor.replaceRange(sep + tag, end, end);
+    } else {
+      editor.replaceSelection(tag);
+    }
+    // Locate the placeholder (and the embed before it) now, since the user may have edited meanwhile.
+    const locate = () => {
       const value = editor.getValue();
       const offset = value.indexOf(tag);
-      if (offset < 0) return false;
-      const end = offset + tag.length;
-      const fitted = VP.fitIntoLine(text, value.slice(0, offset), value.slice(end));
-      editor.replaceRange(fitted, editor.offsetToPos(offset), editor.offsetToPos(end));
+      if (offset < 0) return null;
+      let start = offset;
+      if (sep && value.slice(offset - sep.length, offset) === sep) start = offset - sep.length;
+      // The embed is on the line the placeholder was appended to.
+      const embedStart = at ? value.lastIndexOf(at.text, start) : -1;
+      const embed = embedStart >= 0 && !value.slice(embedStart + at.text.length, start).includes('\n') ? embedStart : -1;
+      return { value, offset, start, end: offset + tag.length, embed };
+    };
+    const removeTag = () => {
+      const loc = locate();
+      if (loc) editor.replaceRange('', editor.offsetToPos(loc.start), editor.offsetToPos(loc.end));
+      return loc;
+    };
+    const putText = (text) => {
+      const loc = locate();
+      if (!loc) return false;
+      const { value } = loc;
+      if (replaceEmbed && loc.embed >= 0) {
+        // Drop the placeholder and put the text where the embed was: inline for one line, as a block otherwise.
+        const embedEnd = loc.embed + at.text.length;
+        const before = value.slice(0, loc.embed);
+        const after = value.slice(embedEnd, loc.start) + value.slice(loc.end);
+        const fitted = text.includes('\n') ? VP.fitAsBlock(text, before, after) : text;
+        editor.replaceRange(fitted + value.slice(embedEnd, loc.start), editor.offsetToPos(loc.embed), editor.offsetToPos(loc.end));
+      } else {
+        const before = value.slice(0, loc.offset);
+        const after = value.slice(loc.end);
+        const fitted = at ? VP.fitAsBlock(text, before, after) : VP.fitIntoLine(text, before, after);
+        editor.replaceRange(fitted, editor.offsetToPos(loc.offset), editor.offsetToPos(loc.end));
+      }
       return true;
     };
 
     const started = Date.now();
+    const secs = () => ((Date.now() - started) / 1000).toFixed(1);
+    let progress = null;
     try {
+      let kind = mode;
+      if (mode === 'auto') {
+        kind = await this.detectKind(image);
+        if (kind === 'figure') api = this.figureSuite();
+      }
+
+      if (kind === 'figure') {
+        progress = new Notice(mode === 'auto' ? 'This looks like a figure; redrawing it…' : 'Redrawing the figure…', 0);
+        const { source, errors } = await this.figureSource(api, image, progress);
+        progress.hide();
+        // Hand the spot over to Figure Suite: its Insert replaces the selection.
+        const loc = removeTag();
+        if (loc) {
+          if (replaceEmbed && loc.embed >= 0) {
+            editor.setSelection(editor.offsetToPos(loc.embed), editor.offsetToPos(loc.embed + at.text.length));
+          } else {
+            // At the end of the embed's line (where the placeholder was appended), or where it was pasted.
+            editor.setCursor(editor.offsetToPos(loc.start));
+          }
+        }
+        await api.open(source);
+        new Notice(errors.length
+          ? `Figure source ready in ${secs()} s; Figure Suite reports ${errors.length} problem(s) to fix in the panel.`
+          : `Figure source ready in ${secs()} s. Compare the preview with the image, then press Insert.`, 6000);
+        return;
+      }
+
+      const pseudo = kind === 'pseudocode';
       const answer = await this.askModel(image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt);
       const markdown = pseudo ? VP.normalizePseudocode(answer) : VP.normalizeMarkdown(answer);
       if (!markdown) throw new Error(pseudo && answer.trim() ? 'The model did not return pseudocode.' : 'The model returned no text.');
-      if (!replaceTag(markdown)) {
+      if (!putText(markdown)) {
         await writeClipboardText(markdown);
         new Notice('The placeholder was removed, so the result was copied to the clipboard.');
         return;
       }
-      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      const what = mode === 'auto' ? `Read as ${KIND_LABEL[kind]}` : (pseudo ? 'Pseudocode inserted' : 'Image transcribed');
       if (pseudo && !this.pluginEnabled('pseudocode-suite')) {
-        new Notice(`Pseudocode inserted in ${secs} s. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
+        new Notice(`${what} in ${secs()} s. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
       } else {
-        new Notice(`Image transcribed in ${secs} s.`, 2000);
+        new Notice(`${what} in ${secs()} s.`, mode === 'auto' ? 3000 : 2000);
       }
     } catch (err) {
-      replaceTag('');
+      if (progress) progress.hide();
+      removeTag();
       new Notice(`Vision Paste: ${err.message || err}`, 8000);
       console.error('[vision-paste]', err);
     }
@@ -1166,9 +1418,10 @@ class VisionPasteSettingTab extends PluginSettingTab {
     const save = () => this.plugin.saveSettings();
 
     containerEl.createEl('p', {
-      text: 'Copy a screenshot, then run one of the "Paste clipboard image as …" commands (bind hotkeys in Settings → Hotkeys) '
-        + 'or use the editor\'s right-click menu. The image is sent to the vision model set up below. '
-        + 'Pasting as pseudocode needs the Pseudocode Suite plugin; pasting as a figure needs the Figure Suite plugin.',
+      text: 'Copy a screenshot, then run one of the "Paste clipboard image …" commands (bind hotkeys in Settings → Hotkeys) '
+        + 'or use the editor\'s right-click menu; for an image already in a note, put the cursor on it and run "Transcribe image at cursor …". '
+        + 'The image is sent to the vision model set up below. '
+        + 'Pseudocode needs the Pseudocode Suite plugin and figures need the Figure Suite plugin; "detect type" only picks them when they are enabled.',
       cls: 'setting-item-description',
     });
 
@@ -1259,6 +1512,16 @@ class VisionPasteSettingTab extends PluginSettingTab {
     area.rows = 9;
     area.value = s.prompt;
     area.addEventListener('change', async () => { s.prompt = area.value; await save(); });
+
+    new Setting(containerEl)
+      .setName('Images already in a note')
+      .setDesc('What "Transcribe image at cursor" does with the image: keep it and put the result below, or replace it with the result. '
+        + 'For figures, "replace" means Figure Suite\'s Insert replaces the image.')
+      .addDropdown((d) => d
+        .addOption('below', 'Keep the image, result below')
+        .addOption('replace', 'Replace the image')
+        .setValue(s.embedAction)
+        .onChange(async (v) => { s.embedAction = v; await save(); }));
 
     const requirement = (id, name, minVersion) => {
       const plugins = this.app.plugins;

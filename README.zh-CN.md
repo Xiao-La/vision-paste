@@ -4,6 +4,8 @@
 
 算法截图（CLRS 风格伪代码、LaTeX `algorithmic`，或 Python、C、Java 等代码）还可以粘贴成 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件的 ` ```pseudo ` 代码块；数组、树、图、自动机、表格的截图可以重画成 [Figure Suite](https://community.obsidian.md/plugins/figure-suite) 插件里可编辑的图。
 
+**Paste image (detect type)** 会自动判断用哪一种；以前贴进笔记的截图也可以原地转写。
+
 它还能**无损粘贴 AI 对话里的回答**：在 ChatGPT、DeepSeek、Claude、Gemini、通义千问、豆包、知乎里选中回答，复制、粘贴，公式就以 `$…$` / `$$…$$` 的 LaTeX 进来，不再是乱码。用复制按钮复制的文本，排版问题也能修好。这部分完全离线。
 
 识别由你选择的视觉模型完成，支持常见的三种 API 格式：
@@ -21,6 +23,7 @@
 | 图片粘贴为 Markdown | 视觉模型 API（见设置） |
 | 图片粘贴为伪代码 | 视觉模型 API，**以及 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件**来渲染 ` ```pseudo ` 代码块（没装时显示为普通代码） |
 | 图片粘贴为图 | 视觉模型 API，**以及 [Figure Suite](https://community.obsidian.md/plugins/figure-suite) 插件 1.2.0 或更高版本**（没装时这个命令不工作） |
+| 自动判断类型、转写笔记里已有的图片 | 视觉模型 API；要判断成伪代码或图，同样需要上面对应的插件 |
 | 从 AI 对话粘贴 | 不需要任何东西，完全离线 |
 
 这两个套件是同一作者的独立插件，在 **设置 → 第三方插件 → 浏览** 里安装。设置页会显示它们是否已启用。
@@ -28,10 +31,26 @@
 ## 开始使用
 
 1. 打开 **设置 → Vision Paste**，选一个**预设**（或者自己选 API 格式、填 Base URL），再填 **API key** 和一个支持图片输入的**模型**。
-2. 在 **设置 → 快捷键** 里给 **Vision Paste: Paste clipboard image as Markdown**（用得到的话再给 **…as pseudocode**、**…as figure**）绑快捷键（插件不自带快捷键）。
-3. 截图到剪贴板（macOS：<kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>），在笔记里按快捷键，或者右键选 **Paste image as Markdown**。
+2. 在 **设置 → 快捷键** 里给 **Vision Paste: Paste clipboard image (detect type)** 绑快捷键；想自己选类型的话，给 **…as Markdown**、**…as pseudocode**、**…as figure** 分别绑（插件不自带快捷键）。
+3. 截图到剪贴板（macOS：<kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>），在笔记里按快捷键，或者右键选 **Paste image (detect type)**。
 
 识别期间光标处会有一个占位符“⏳ Transcribing image…”，你可以继续编辑别处；结果返回后替换占位符。如果期间你删掉了占位符，结果会放到剪贴板里。
+
+## 自动判断类型
+
+**Paste clipboard image (detect type)** 先用一个很短的请求（快模型约 1 秒）问模型：这张图主要是文字、伪代码算法，还是一张图，然后按对应的命令处理：
+
+- **文字**：课件、课本页、公式、表格、程序代码，以及文字里夹着小图的页面 → Markdown；
+- **伪代码** → ` ```pseudo ` 代码块，只在启用了 Pseudocode Suite 时才会选；
+- **图**：整张截图就是一张图，比如树、图、数组、自动机 → Figure Suite 面板，只在启用了 Figure Suite 1.2.0 或更高版本时才会选。
+
+两个套件都没装时不再提问，直接转成 Markdown。提示里会说判断成了什么；判断错了就改用指定类型的命令。
+
+## 转写笔记里已有的图片
+
+以前贴进笔记的截图可以原地转写。把光标放在图片上（`![[Pasted image ….png]]`、`![](img/slide.png)`，或网络图片 `![](https://…)`），执行 **Transcribe image at cursor (detect type)**，或右键 → **Transcribe this image (detect type)**。**…as Markdown**、**…as pseudocode**、**Redraw image at cursor as figure** 只做一种。这些命令只在光标位于图片上时出现在命令面板里。
+
+默认保留图片，结果作为单独一段放在图片下面。把 **Images already in a note** 设成 **Replace the image** 就会用结果替换图片；对于图，是在 Figure Suite 里点 **Insert** 时替换（关掉面板则图片不动）。支持 PNG、JPEG、WebP、GIF、BMP、AVIF。
 
 ## 粘贴为伪代码
 
@@ -119,6 +138,7 @@ tree
 | Pseudocode prompt | “粘贴为伪代码”用的要求：可用哪些 `algorithmicx` 命令，过程名、调用、常量怎么写。 |
 | Figure prompt | “粘贴为图”的要求。Figure Suite 的语法手册会自动附在后面。 |
 | Let the model think first | 用于图，默认开。 |
+| Images already in a note | 用于“转写光标处图片”：保留图片、结果放在下面（默认），或替换图片。 |
 
 插入前会整理模型输出：`\( \)`、`\[ \]` 换成 `$`、`$$`；`$ x $` 改成 `$x$`（Obsidian 不渲染带空格的写法）；去掉包住整个回答的代码块和 `<think>` 推理内容。
 

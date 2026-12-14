@@ -167,5 +167,28 @@ if (fs.existsSync(psDir)) {
   eq([model.caption, model.nodes.length, raw], ['Heap', 1, 0], 'Pseudocode Suite parses the block');
 }
 
+// ---- images already in a note
+const E = (line) => VP.findImageEmbeds(line).map((e) => [e.link, e.external, line.slice(e.from, e.to)]);
+eq(E('see ![[Pasted image 20261214.png]] here'), [['Pasted image 20261214.png', false, '![[Pasted image 20261214.png]]']], 'wiki embed');
+eq(E('![[shot.PNG|400]] and ![[notes.md]] and ![[a.jpg#x]]'), [['shot.PNG', false, '![[shot.PNG|400]]'], ['a.jpg', false, '![[a.jpg#x]]']], 'size, notes skipped, subpath');
+eq(E('![alt](img/my%20shot.png "t")'), [['img/my shot.png', false, '![alt](img/my%20shot.png "t")']], 'markdown embed decoded, title dropped');
+eq(E('![](<img/a b.webp>)'), [['img/a b.webp', false, '![](<img/a b.webp>)']], 'angle-bracket path');
+eq(E('![x](https://example.org/render?id=3)'), [['https://example.org/render?id=3', true, '![x](https://example.org/render?id=3)']], 'web image without extension');
+eq(E('[link](a.png) ![[doc.pdf]]'), [], 'links and pdfs are not images');
+const embeds = VP.findImageEmbeds('![[a.png]] text ![[b.png]]');
+eq([VP.pickEmbed(embeds, 3).link, VP.pickEmbed(embeds, 10).link, VP.pickEmbed(embeds, 13)], ['a.png', 'a.png', null], 'pick by cursor');
+eq(VP.pickEmbed(VP.findImageEmbeds('intro ![[a.png]]'), 0).link, 'a.png', 'single embed on the line');
+eq([VP.joinPath('notes/week1', './img/a.png'), VP.joinPath('notes/week1', '../a.png'), VP.joinPath('', 'a.png'), VP.joinPath('x', '/abs/a.png')],
+  ['notes/week1/img/a.png', 'notes/a.png', 'a.png', 'abs/a.png'], 'relative paths');
+
+// ---- detecting the kind
+const all = ['markdown', 'pseudocode', 'figure'];
+eq(['figure', 'Pseudocode.', '**text**', 'It is a figure (a tree).', '<think>maybe text</think>\nfigure', 'diagram', 'figure'].map((a, i) => VP.parseKind(a, i === 6 ? ['markdown'] : all)),
+  ['figure', 'pseudocode', 'markdown', 'figure', 'figure', 'markdown', 'markdown'], 'parse kind');
+eq([VP.detectPrompt(all).includes('- figure:'), VP.detectPrompt(['markdown', 'pseudocode']).includes('figure:')], [true, false], 'prompt offers only enabled kinds');
+eq(VP.DEFAULT_SETTINGS.embedAction, 'below', 'embed default keeps the image');
+eq([VP.fitAsBlock('A\nB', '# W1\n', '\nnext'), VP.fitAsBlock('A', 'x ', ' y'), VP.fitAsBlock('A', '', ''), VP.fitAsBlock('A', 'p\n\n', '\n\nq')],
+  ['\nA\nB\n', '\n\nA\n\n', 'A', 'A'], 'fit as block');
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
