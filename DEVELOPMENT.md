@@ -10,7 +10,8 @@ vision-paste/
 ├── versions.json      ← 插件版本 → 最低 Obsidian 版本
 ├── build.py           ← 拼接 src/ → main.js，复制 styles.css
 ├── src/
-│   ├── core.js        ← 预设、三种 API 的请求构造与响应解析、Markdown 整理（不依赖 Obsidian）
+│   ├── core.js        ← 预设、三种 API 的请求构造与响应解析、Markdown / 伪代码 / AI 文本整理（不依赖 Obsidian）
+│   ├── clip.js        ← 剪贴板 HTML：取出公式源码、去掉复制按钮（需要 DOM）
 │   ├── main.js        ← 插件入口（命令、右键菜单、剪贴板、设置页）
 │   └── styles.css
 └── tests/
@@ -61,4 +62,8 @@ VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek
 - 解析时跳过 Anthropic 的 `thinking` 块和 Gemini 的 `thought` 部分。
 - 占位符带时间戳，结果返回时按文本查找替换，期间用户继续编辑不受影响；找不到就写入剪贴板。
 - 伪代码模式只换提示词和清理函数：`VP.normalizePseudocode` 取出代码块内的内容、按 `\begin{algorithm}` 拆成多个块（没有环境就自动包上），`VP.indentAlgorithmic` 按开/中/闭命令重新缩进（`\Case`/`\Default` 会先关掉上一个 case）。输出格式就是 Pseudocode Suite 保存的格式。
+- AI 对话粘贴（`src/clip.js`，需要 DOM）：解析剪贴板 HTML，先把每个公式换成纯字母占位符（`VP.mathToken`，HTML 转 Markdown 时不会被转义），再调 Obsidian 的 `htmlToMarkdown`，最后 `VP.restoreMath` 换回 `$…$` / `$$…$$`（独立公式保留所在行缩进）。公式来源按顺序：KaTeX 的 `annotation`、MathJax 3 的辅助 MathML、MathJax 2 的 `script[type=math/tex]`、`data-math`/`data-tex` 等属性、裸 MathML；没有 TeX 注释的 MathML 用 `VPClip.mathmlToTex` 转换。代码块顶栏（语言名 + 复制按钮）去掉，语言名放到 code 的 class 上。
+- 普通粘贴走 `editor-paste`：只有剪贴板 HTML 里确实取出了公式，或打开了“每次粘贴都修复”且修复后文本有变化时才接管，否则交给 Obsidian；光标在代码块里时不接管。
+- `VP.fixAiMarkdown` 只改代码之外的部分（`VP.outsideCode` 跳过围栏代码块、遮住行内代码），front matter 不动。`\[…\]` 只有内容像公式（含 `\ ^ _ = + { } < >` 或单个字母）才转换，避免误改转义的方括号；来自 HTML 的文本不转换 `\[`（那是 turndown 转义的方括号）。
+- HTML 路径在浏览器里测过：katex.org 页面上用 CDN 加载 KaTeX、MathJax 3、turndown（Obsidian 的 `htmlToMarkdown` 也基于 turndown），对 ChatGPT/DeepSeek 风格 KaTeX、MathJax 2/3、Gemini、知乎、表格、代码块顶栏逐一核对。
 - `VP.fixInlineMathSpaces` 在一行内从左到右配对单个 `$`，只修以空格开头的配对，所以 `$5 和 $6` 这类价格不会被误改，相邻两个公式中间的文字也不会被吞。

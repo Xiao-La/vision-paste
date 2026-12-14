@@ -107,6 +107,37 @@ eq(VP.fitIntoLine(P('\\State $x$'), 'abc', 'def').startsWith('\n```pseudo'), tru
 eq(JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, baseUrl: 'u', model: 'm' }, { base64: 'AA', mime: 'image/png' }, 'PSEUDO').body).messages[0].content[0].text, 'PSEUDO', 'prompt argument overrides settings.prompt');
 eq(JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, baseUrl: 'u', model: 'm' }, { base64: 'AA', mime: 'image/png' }).body).messages[0].content[0].text, VP.DEFAULT_PROMPT, 'settings.prompt is the default');
 
+// ---- fixAiMarkdown ----
+const A = VP.fixAiMarkdown;
+eq(A('由 \\(E=mc^2\\) 可得：\n\\[\n\\int_0^1 x\\,dx = \\frac12\n\\]\n完'), '由 $E=mc^2$ 可得：\n$$\n\\int_0^1 x\\,dx = \\frac12\n$$\n完', 'ChatGPT \\( \\) and \\[ \\] on their own lines');
+eq(A('1. 第一步\n   \\[\n   a^2+b^2=c^2\n   \\]'), '1. 第一步\n   $$\n   a^2+b^2=c^2\n   $$', 'display math under a list item keeps its indent');
+eq(A('公式 \\[x^2\\] 在行内'), '公式 $$x^2$$ 在行内', 'one-line \\[ \\] inside text');
+eq(A('\\[1\\] 见文献 \\[2\\]'), '\\[1\\] 见文献 \\[2\\]', 'escaped brackets around plain numbers stay');
+eq(A('$$E=mc^2$$'), '$$\nE=mc^2\n$$', 'one-line $$ block split');
+eq(A('**注意：**这里很重要，**结论。**之后'), '**注意**：这里很重要，**结论**。之后', 'bold ending in punctuation before text');
+eq(A('**注意：** 这里'), '**注意：** 这里', 'bold followed by a space left alone');
+eq(A('**$x$**后'), '**$x$**后', 'bold ending in math left alone');
+eq(A('这是结论【4:0†source】。参见[citation:3]'), '这是结论。参见', 'ChatGPT and DeepSeek citation markers removed');
+eq(A('a\u200bb\u00a0c'), 'ab c', 'zero-width and non-breaking spaces');
+eq(A('• 一\n• 二'), '- 一\n- 二', 'bullet characters become list items');
+eq(A('段落\n---\n下一段'), '段落\n\n---\n\n下一段'.replace('---\n\n', '---\n'), 'a rule under text no longer makes it a heading');
+eq(A('---\ntitle: x\n---\n正文'), '---\ntitle: x\n---\n正文', 'front matter untouched');
+eq(A('| a | b |\n|---|---|\n| 1 | 2 |'), '| a | b |\n|---|---|\n| 1 | 2 |', 'tables untouched');
+eq(A('```python\nprint("\\(x\\)")  # $ y $\n```\n用 `\\(a\\)` 和 \\(b\\)'), '```python\nprint("\\(x\\)")  # $ y $\n```\n用 `\\(a\\)` 和 $b$', 'code blocks and inline code untouched');
+eq(A('a\n\n\n\nb\n   \nc'), 'a\n\nb\n\nc', 'blank lines collapsed');
+eq(A('文本 \\[链接\\]', { fromHtml: true }), '文本 \\[链接\\]', 'HTML-converted text keeps escaped brackets');
+eq(A('普通文本，没有问题。'), '普通文本，没有问题。', 'plain text unchanged');
+
+// ---- restoreMath / unwrapTex / looksLikeMarkdown ----
+const maths = [{ tex: 'x^2', display: false }, { tex: '\\int f\n= 1', display: true }, { tex: 'y', display: true }];
+eq(VP.restoreMath(`设 ${VP.mathToken(0)} 有\n\n  ${VP.mathToken(1)}\n\n行内 ${VP.mathToken(2)} 完`, maths),
+  '设 $x^2$ 有\n\n  $$\n  \\int f\n  = 1\n  $$\n\n行内 $$y$$ 完', 'tokens restored, display block keeps indent');
+eq(VP.mathToken(10), 'VPMATHBAX', 'tokens are letters only');
+eq(VP.unwrapTex('\\[a\\]'), { tex: 'a', display: true }, 'unwrap \\[ \\]');
+eq(VP.unwrapTex('$b$', true), { tex: 'b', display: false }, 'unwrap $ $');
+eq(VP.unwrapTex('c', true), { tex: 'c', display: true }, 'bare tex keeps the hint');
+eq([VP.looksLikeMarkdown('## 标题'), VP.looksLikeMarkdown('普通句子。'), VP.looksLikeMarkdown('用 \\(x\\)')], [true, false, true], 'looksLikeMarkdown');
+
 // Every block the normalizer writes must parse in Pseudocode Suite without raw (unknown) lines.
 const psDir = path.join(__dirname, '..', '..', 'pseudocode-suite', 'src');
 if (fs.existsSync(psDir)) {

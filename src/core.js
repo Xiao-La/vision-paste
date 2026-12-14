@@ -67,6 +67,8 @@ VP.DEFAULT_SETTINGS = {
   prompt: VP.DEFAULT_PROMPT,
   pseudoPrompt: VP.PSEUDOCODE_PROMPT,
   maxSide: 2000,
+  pasteMath: true,
+  fixOnPaste: false,
 };
 
 VP.trimSlash = function trimSlash(url) {
@@ -317,4 +319,165 @@ VP.normalizePseudocode = function normalizePseudocode(text) {
     }
   }
   return algorithms.map(VP.pseudoBlock).filter((b) => /\\(?:State|Procedure|Function|If|For|While|Repeat|Loop|Return|Require|Ensure)\b/.test(b)).join('\n\n');
+};
+
+/* ------------------------------------------------------------------ */
+/* Text from AI chats                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Run fn on the parts of a Markdown text that are not code: fenced blocks are
+ * left out, inline code is masked while fn runs.
+ */
+VP.outsideCode = function outsideCode(text, fn) {
+  const lines = text.split('\n');
+  const parts = [];
+  let buf = [];
+  let fence = null;
+  const flush = () => {
+    if (!buf.length) return;
+    const chunk = buf.join('\n');
+    const codes = [];
+    const masked = chunk.replace(/``[^\n]*?``|`[^`\n]+`/g, (m) => `\u0000${codes.push(m) - 1}\u0000`);
+    parts.push(fn(masked).replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]));
+    buf = [];
+  };
+  for (const line of lines) {
+    const m = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      parts.push(line);
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.trim().slice(m[1].length).trim()) fence = null;
+    } else if (m) {
+      flush();
+      fence = m[1];
+      parts.push(line);
+    } else {
+      buf.push(line);
+    }
+  }
+  flush();
+  return parts.join('\n');
+};
+
+// Sentence punctuation that may sit inside **…** right before the closing marker.
+const TRAILING_PUNCT = /[：:，,。．.；;！!？?、…]+$/;
+
+/**
+ * Bold that ends in punctuation and runs straight into text (**注意：**后文) is
+ * not bold in CommonMark, so Obsidian shows the asterisks. Move the punctuation
+ * out: **注意**：后文.
+ */
+VP.fixEmphasisPunctuation = function fixEmphasisPunctuation(line) {
+  const idx = [];
+  for (let i = 0; i < line.length - 1; i++) {
+    if (line[i] === '*' && line[i + 1] === '*' && line[i - 1] !== '\\' && line[i - 1] !== '*' && line[i + 2] !== '*') { idx.push(i); i++; }
+  }
+  let out = '';
+  let last = 0;
+  for (let k = 0; k + 1 < idx.length; k += 2) {
+    const a = idx[k];
+    const b = idx[k + 1];
+    const inner = line.slice(a + 2, b);
+    const next = line[b + 2];
+    const punct = inner.match(TRAILING_PUNCT);
+    if (punct && punct[0].length < inner.length && next && !/[\s\p{P}\p{S}]/u.test(next)) {
+      out += `${line.slice(last, a)}**${inner.slice(0, -punct[0].length)}**${punct[0]}`;
+      last = b + 2;
+    }
+  }
+  return out + line.slice(last);
+};
+
+/** Whether \[…\] / \(…\) content looks like math rather than escaped brackets. */
+const looksTex = (s) => /[\\^_=+{}<>]/.test(s) || /^[A-Za-z]$/.test(s.trim());
+
+/**
+ * Fix the usual problems of Markdown copied from AI chats (ChatGPT, Claude,
+ * DeepSeek, Gemini, Qwen, Doubao, Kimi…): \( \) and \[ \] math, padded $ x $,
+ * one-line $$…$$, citation markers, invisible characters, • bullets, bold that
+ * ends in punctuation, a --- rule that would turn the line above into a heading.
+ * Code is left alone. opts.fromHtml: the text came from HTML conversion, where
+ * \[ is an escaped bracket, so math delimiters are not converted.
+ */
+VP.fixAiMarkdown = function fixAiMarkdown(text, opts) {
+  const fromHtml = !!(opts && opts.fromHtml);
+  let s = String(text || '').replace(/\r\n?/g, '\n');
+  // Leave YAML front matter alone.
+  let front = '';
+  const fm = s.match(/^---\n[\s\S]*?\n---(?:\n|$)/);
+  if (fm) { front = fm[0]; s = s.slice(front.length); }
+
+  s = VP.outsideCode(s, (t) => {
+    t = t.replace(/[​‌‍⁠﻿]/g, '').replace(/[  ]/g, ' ');
+    // ChatGPT citation markers, then private-use characters around them; DeepSeek [citation:N].
+    t = t.replace(/[a-z_]*[^]*/g, '').replace(/[-]/g, '');
+    t = t.replace(/【\d+(?::\d+)?†[^】\n]*】/g, '').replace(/\[citation:\s*\d+(?:\s*,\s*\d+)*\]/gi, '');
+    t = t.replace(/^(\s*)[•·◦▪●]\s+/gm, '$1- ');
+
+    if (!fromHtml) {
+      // \[ and \] on lines of their own (often indented under a list item).
+      t = t.replace(/^([ \t>]*)\\\[[ \t]*$/gm, '$1$$$$').replace(/^([ \t>]*)\\\][ \t]*$/gm, '$1$$$$');
+      t = t.replace(/\\\[([^\n]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `$$${inner.trim()}$$` : m));
+      t = t.replace(/\\\[([\s\S]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `\n$$\n${inner.trim()}\n$$\n` : m));
+      t = t.replace(/\\\(([^\n]*?)\\\)/g, (m, inner) => (inner.trim() ? `$${inner.trim()}$` : m));
+    }
+    // $$x$$ alone on a line → a block, keeping the line's indent.
+    t = t.replace(/^([ \t>]*)\$\$([^\n$]+)\$\$[ \t]*$/gm, (_, ind, inner) => `${ind}$$\n${ind}${inner.trim()}\n${ind}$$`);
+
+    const lines = t.split('\n').map((line) => {
+      if (!line.trim()) return '';
+      return VP.fixEmphasisPunctuation(VP.fixInlineMathSpaces(line));
+    });
+    // A --- line right under text makes that text a heading: separate them.
+    for (let i = lines.length - 1; i > 0; i--) {
+      if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]) && lines[i - 1].trim() && !/^\s*\|/.test(lines[i - 1]) && !/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i - 1])) {
+        lines.splice(i, 0, '');
+      }
+    }
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n');
+  });
+  return front + s;
+};
+
+/** Whether plain text already carries Markdown (copy buttons) rather than rendered text. */
+VP.looksLikeMarkdown = function looksLikeMarkdown(text) {
+  return /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s?|```|\|.*\|)|\*\*[^*\n]+\*\*|\$[^$\n]+\$|\\\(|\\\[/.test(String(text || ''));
+};
+
+/** Placeholder for formula i while HTML is converted to Markdown: letters only, so nothing escapes it. */
+VP.mathToken = (i) => `VPMATH${String.fromCharCode(...String(i).split('').map((d) => 65 + Number(d)))}X`;
+
+/**
+ * Put formulas back in place of their placeholders. maths: [{ tex, display }].
+ * A display formula alone on its line becomes a $$ block with that line's indent.
+ */
+VP.restoreMath = function restoreMath(markdown, maths) {
+  const byToken = new Map(maths.map((m, i) => [VP.mathToken(i), m]));
+  const re = /VPMATH([A-J]+)X/g;
+  return markdown.split('\n').map((line) => {
+    const only = line.match(/^([ \t>]*)(VPMATH[A-J]+X)\s*$/);
+    if (only && byToken.has(only[2]) && byToken.get(only[2]).display) {
+      const ind = only[1];
+      const body = byToken.get(only[2]).tex.split('\n').map((l) => ind + l);
+      return [`${ind}$$`, ...body, `${ind}$$`].join('\n');
+    }
+    return line.replace(re, (tok) => {
+      const m = byToken.get(tok);
+      if (!m) return tok;
+      const tex = m.tex.replace(/\s*\n\s*/g, ' ');
+      return m.display ? `$$${tex}$$` : `$${tex}$`;
+    });
+  }).join('\n');
+};
+
+/**
+ * Strip delimiters some sites keep in their copy attributes (\( \), \[ \], $, $$)
+ * and tell whether they marked display math.
+ */
+VP.unwrapTex = function unwrapTex(value, display) {
+  let tex = String(value || '').trim();
+  let m;
+  if ((m = tex.match(/^\\\[([\s\S]*)\\\]$/)) || (m = tex.match(/^\$\$([\s\S]*)\$\$$/))) return { tex: m[1].trim(), display: true };
+  if ((m = tex.match(/^\\\(([\s\S]*)\\\)$/)) || (m = tex.match(/^\$([\s\S]*)\$$/))) return { tex: m[1].trim(), display: false };
+  return { tex, display: !!display };
 };

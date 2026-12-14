@@ -67,6 +67,42 @@ async function readClipboardImage(maxSide) {
   return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
 }
 
+/** The clipboard's HTML and plain text (either may be empty), or null when it holds neither. */
+async function readClipboardText() {
+  try {
+    const items = await navigator.clipboard.read();
+    let html = '';
+    let text = '';
+    for (const item of items) {
+      if (!html && item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
+      if (!text && item.types.includes('text/plain')) text = await (await item.getType('text/plain')).text();
+    }
+    return html || text ? { html, text } : null;
+  } catch (err) {
+    if (err && err.name === 'DataError') return null;
+    const native = nativeClipboard();
+    if (!native) throw new Error(`Could not read the clipboard (${(err && err.message) || err}).`);
+    const html = native.readHTML();
+    const text = native.readText();
+    return html || text ? { html, text } : null;
+  }
+}
+
+/** Whether the cursor sits inside a fenced code block, where pasted text must stay as it is. */
+function cursorInCode(editor) {
+  const line = editor.getCursor('from').line;
+  let fence = null;
+  for (let i = 0; i < line; i++) {
+    const m = editor.getLine(i).match(/^\s*(`{3,}|~{3,})/);
+    if (!m) continue;
+    if (!fence) fence = m[1];
+    else if (m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
+  }
+  return !!fence;
+}
+
+const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
+
 class VisionPastePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
@@ -94,6 +130,41 @@ class VisionPastePlugin extends Plugin {
         .setIcon('square-code')
         .setSection('clipboard')
         .onClick(() => this.pasteImage(editor, 'pseudocode')));
+      menu.addItem((item) => item
+        .setTitle('Paste AI chat text')
+        .setIcon('clipboard-check')
+        .setSection('clipboard')
+        .onClick(() => this.pasteAiText(editor)));
+    }));
+
+    this.addCommand({
+      id: 'paste-ai-text',
+      name: 'Paste text from an AI chat',
+      editorCallback: (editor) => this.pasteAiText(editor),
+    });
+
+    this.addCommand({
+      id: 'fix-ai-formatting',
+      name: 'Fix AI chat formatting in selection or note',
+      editorCallback: (editor) => this.fixFormatting(editor),
+    });
+
+    // Normal paste: keep formulas copied from rendered pages and, if enabled, fix AI Markdown.
+    this.registerEvent(this.app.workspace.on('editor-paste', (evt, editor) => {
+      if (evt.defaultPrevented || !evt.clipboardData) return;
+      if (evt.clipboardData.files && evt.clipboardData.files.length) return;
+      if (!this.settings.pasteMath && !this.settings.fixOnPaste) return;
+      if (cursorInCode(editor)) return;
+      let out = null;
+      try {
+        out = this.convertText({ html: evt.clipboardData.getData('text/html'), text: evt.clipboardData.getData('text/plain') }, false);
+      } catch (err) {
+        console.error('[vision-paste]', err);
+        return; // fall back to Obsidian's own paste
+      }
+      if (out == null) return;
+      evt.preventDefault();
+      editor.replaceSelection(out);
     }));
 
     this.addSettingTab(new VisionPasteSettingTab(this.app, this));
@@ -105,6 +176,54 @@ class VisionPastePlugin extends Plugin {
 
   async saveSettings() {
     await this.saveData(this.settings);
+  }
+
+  /**
+   * Turn clipboard contents into Markdown. fromCommand: the user asked for it, so
+   * always convert; on a normal paste return null to let Obsidian paste as usual
+   * unless there is something to fix.
+   */
+  convertText({ html, text }, fromCommand) {
+    if (html && (fromCommand || this.settings.pasteMath)) {
+      const result = VPClip.htmlToAiMarkdown(html, htmlToMarkdown);
+      if (result.mathCount) return result.markdown;
+      // Rendered text without formulas: its HTML keeps headings, lists and tables that the plain text lost.
+      if (fromCommand && !VP.looksLikeMarkdown(text) && STRUCTURED_HTML.test(html)) return result.markdown;
+    }
+    if (!text) return fromCommand ? '' : null;
+    if (!fromCommand && !this.settings.fixOnPaste) return null;
+    const fixed = VP.fixAiMarkdown(text);
+    if (!fromCommand && fixed === text) return null;
+    return fromCommand ? fixed.trim() : fixed;
+  }
+
+  async pasteAiText(editor) {
+    let clip;
+    try {
+      clip = await readClipboardText();
+    } catch (err) {
+      new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      return;
+    }
+    const out = clip ? this.convertText(clip, true) : '';
+    if (!out) {
+      new Notice('There is no text on the clipboard.');
+      return;
+    }
+    editor.replaceSelection(out);
+  }
+
+  fixFormatting(editor) {
+    const hasSelection = editor.somethingSelected();
+    const before = hasSelection ? editor.getSelection() : editor.getValue();
+    const after = VP.fixAiMarkdown(before);
+    if (after === before) {
+      new Notice('Nothing to fix.');
+      return;
+    }
+    if (hasSelection) editor.replaceSelection(after);
+    else editor.replaceRange(after, { line: 0, ch: 0 }, editor.offsetToPos(before.length));
+    new Notice(hasSelection ? 'Fixed the selection.' : 'Fixed the note.', 2000);
   }
 
   /** mode: 'markdown' (text and math) or 'pseudocode' (a ```pseudo block for Pseudocode Suite). */
@@ -188,6 +307,22 @@ class VisionPasteSettingTab extends PluginSettingTab {
         + '(bind hotkeys in Settings → Hotkeys) or use the editor\'s right-click menu. The image is sent to the API below.',
       cls: 'setting-item-description',
     });
+
+    new Setting(containerEl).setName('Pasting from AI chats').setHeading();
+
+    new Setting(containerEl)
+      .setName('Keep formulas when pasting from web pages')
+      .setDesc('Select an answer in ChatGPT, DeepSeek, Claude, Gemini, Qwen, Doubao, Zhihu and the like, copy it and paste it as usual: '
+        + 'formulas arrive as $…$ and $$…$$ LaTeX instead of garbled text. Works offline; pages that keep no formula source (such as Kimi) cannot be recovered.')
+      .addToggle((t) => t.setValue(s.pasteMath).onChange(async (v) => { s.pasteMath = v; await save(); }));
+
+    new Setting(containerEl)
+      .setName('Fix AI Markdown on every paste')
+      .setDesc('Also fix text copied with a chat\'s copy button when pasting as usual: \\( \\) and \\[ \\] math, citation markers, '
+        + 'bold ending in punctuation. Off: use "Paste text from an AI chat" or "Fix AI chat formatting" instead.')
+      .addToggle((t) => t.setValue(s.fixOnPaste).onChange(async (v) => { s.fixOnPaste = v; await save(); }));
+
+    new Setting(containerEl).setName('Vision model').setHeading();
 
     const preset = VP.presetFor(s);
     new Setting(containerEl)

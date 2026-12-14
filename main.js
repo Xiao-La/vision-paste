@@ -9,6 +9,7 @@ const {
   Notice,
   requestUrl,
   arrayBufferToBase64,
+  htmlToMarkdown,
 } = require('obsidian');
 
 // Vision Paste core: API presets, request building, response parsing and
@@ -80,6 +81,8 @@ VP.DEFAULT_SETTINGS = {
   prompt: VP.DEFAULT_PROMPT,
   pseudoPrompt: VP.PSEUDOCODE_PROMPT,
   maxSide: 2000,
+  pasteMath: true,
+  fixOnPaste: false,
 };
 
 VP.trimSlash = function trimSlash(url) {
@@ -332,6 +335,395 @@ VP.normalizePseudocode = function normalizePseudocode(text) {
   return algorithms.map(VP.pseudoBlock).filter((b) => /\\(?:State|Procedure|Function|If|For|While|Repeat|Loop|Return|Require|Ensure)\b/.test(b)).join('\n\n');
 };
 
+/* ------------------------------------------------------------------ */
+/* Text from AI chats                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Run fn on the parts of a Markdown text that are not code: fenced blocks are
+ * left out, inline code is masked while fn runs.
+ */
+VP.outsideCode = function outsideCode(text, fn) {
+  const lines = text.split('\n');
+  const parts = [];
+  let buf = [];
+  let fence = null;
+  const flush = () => {
+    if (!buf.length) return;
+    const chunk = buf.join('\n');
+    const codes = [];
+    const masked = chunk.replace(/``[^\n]*?``|`[^`\n]+`/g, (m) => `\u0000${codes.push(m) - 1}\u0000`);
+    parts.push(fn(masked).replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]));
+    buf = [];
+  };
+  for (const line of lines) {
+    const m = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      parts.push(line);
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.trim().slice(m[1].length).trim()) fence = null;
+    } else if (m) {
+      flush();
+      fence = m[1];
+      parts.push(line);
+    } else {
+      buf.push(line);
+    }
+  }
+  flush();
+  return parts.join('\n');
+};
+
+// Sentence punctuation that may sit inside **…** right before the closing marker.
+const TRAILING_PUNCT = /[：:，,。．.；;！!？?、…]+$/;
+
+/**
+ * Bold that ends in punctuation and runs straight into text (**注意：**后文) is
+ * not bold in CommonMark, so Obsidian shows the asterisks. Move the punctuation
+ * out: **注意**：后文.
+ */
+VP.fixEmphasisPunctuation = function fixEmphasisPunctuation(line) {
+  const idx = [];
+  for (let i = 0; i < line.length - 1; i++) {
+    if (line[i] === '*' && line[i + 1] === '*' && line[i - 1] !== '\\' && line[i - 1] !== '*' && line[i + 2] !== '*') { idx.push(i); i++; }
+  }
+  let out = '';
+  let last = 0;
+  for (let k = 0; k + 1 < idx.length; k += 2) {
+    const a = idx[k];
+    const b = idx[k + 1];
+    const inner = line.slice(a + 2, b);
+    const next = line[b + 2];
+    const punct = inner.match(TRAILING_PUNCT);
+    if (punct && punct[0].length < inner.length && next && !/[\s\p{P}\p{S}]/u.test(next)) {
+      out += `${line.slice(last, a)}**${inner.slice(0, -punct[0].length)}**${punct[0]}`;
+      last = b + 2;
+    }
+  }
+  return out + line.slice(last);
+};
+
+/** Whether \[…\] / \(…\) content looks like math rather than escaped brackets. */
+const looksTex = (s) => /[\\^_=+{}<>]/.test(s) || /^[A-Za-z]$/.test(s.trim());
+
+/**
+ * Fix the usual problems of Markdown copied from AI chats (ChatGPT, Claude,
+ * DeepSeek, Gemini, Qwen, Doubao, Kimi…): \( \) and \[ \] math, padded $ x $,
+ * one-line $$…$$, citation markers, invisible characters, • bullets, bold that
+ * ends in punctuation, a --- rule that would turn the line above into a heading.
+ * Code is left alone. opts.fromHtml: the text came from HTML conversion, where
+ * \[ is an escaped bracket, so math delimiters are not converted.
+ */
+VP.fixAiMarkdown = function fixAiMarkdown(text, opts) {
+  const fromHtml = !!(opts && opts.fromHtml);
+  let s = String(text || '').replace(/\r\n?/g, '\n');
+  // Leave YAML front matter alone.
+  let front = '';
+  const fm = s.match(/^---\n[\s\S]*?\n---(?:\n|$)/);
+  if (fm) { front = fm[0]; s = s.slice(front.length); }
+
+  s = VP.outsideCode(s, (t) => {
+    t = t.replace(/[​‌‍⁠﻿]/g, '').replace(/[  ]/g, ' ');
+    // ChatGPT citation markers, then private-use characters around them; DeepSeek [citation:N].
+    t = t.replace(/[a-z_]*[^]*/g, '').replace(/[-]/g, '');
+    t = t.replace(/【\d+(?::\d+)?†[^】\n]*】/g, '').replace(/\[citation:\s*\d+(?:\s*,\s*\d+)*\]/gi, '');
+    t = t.replace(/^(\s*)[•·◦▪●]\s+/gm, '$1- ');
+
+    if (!fromHtml) {
+      // \[ and \] on lines of their own (often indented under a list item).
+      t = t.replace(/^([ \t>]*)\\\[[ \t]*$/gm, '$1$$$$').replace(/^([ \t>]*)\\\][ \t]*$/gm, '$1$$$$');
+      t = t.replace(/\\\[([^\n]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `$$${inner.trim()}$$` : m));
+      t = t.replace(/\\\[([\s\S]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `\n$$\n${inner.trim()}\n$$\n` : m));
+      t = t.replace(/\\\(([^\n]*?)\\\)/g, (m, inner) => (inner.trim() ? `$${inner.trim()}$` : m));
+    }
+    // $$x$$ alone on a line → a block, keeping the line's indent.
+    t = t.replace(/^([ \t>]*)\$\$([^\n$]+)\$\$[ \t]*$/gm, (_, ind, inner) => `${ind}$$\n${ind}${inner.trim()}\n${ind}$$`);
+
+    const lines = t.split('\n').map((line) => {
+      if (!line.trim()) return '';
+      return VP.fixEmphasisPunctuation(VP.fixInlineMathSpaces(line));
+    });
+    // A --- line right under text makes that text a heading: separate them.
+    for (let i = lines.length - 1; i > 0; i--) {
+      if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]) && lines[i - 1].trim() && !/^\s*\|/.test(lines[i - 1]) && !/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i - 1])) {
+        lines.splice(i, 0, '');
+      }
+    }
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n');
+  });
+  return front + s;
+};
+
+/** Whether plain text already carries Markdown (copy buttons) rather than rendered text. */
+VP.looksLikeMarkdown = function looksLikeMarkdown(text) {
+  return /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s?|```|\|.*\|)|\*\*[^*\n]+\*\*|\$[^$\n]+\$|\\\(|\\\[/.test(String(text || ''));
+};
+
+/** Placeholder for formula i while HTML is converted to Markdown: letters only, so nothing escapes it. */
+VP.mathToken = (i) => `VPMATH${String.fromCharCode(...String(i).split('').map((d) => 65 + Number(d)))}X`;
+
+/**
+ * Put formulas back in place of their placeholders. maths: [{ tex, display }].
+ * A display formula alone on its line becomes a $$ block with that line's indent.
+ */
+VP.restoreMath = function restoreMath(markdown, maths) {
+  const byToken = new Map(maths.map((m, i) => [VP.mathToken(i), m]));
+  const re = /VPMATH([A-J]+)X/g;
+  return markdown.split('\n').map((line) => {
+    const only = line.match(/^([ \t>]*)(VPMATH[A-J]+X)\s*$/);
+    if (only && byToken.has(only[2]) && byToken.get(only[2]).display) {
+      const ind = only[1];
+      const body = byToken.get(only[2]).tex.split('\n').map((l) => ind + l);
+      return [`${ind}$$`, ...body, `${ind}$$`].join('\n');
+    }
+    return line.replace(re, (tok) => {
+      const m = byToken.get(tok);
+      if (!m) return tok;
+      const tex = m.tex.replace(/\s*\n\s*/g, ' ');
+      return m.display ? `$$${tex}$$` : `$${tex}$`;
+    });
+  }).join('\n');
+};
+
+/**
+ * Strip delimiters some sites keep in their copy attributes (\( \), \[ \], $, $$)
+ * and tell whether they marked display math.
+ */
+VP.unwrapTex = function unwrapTex(value, display) {
+  let tex = String(value || '').trim();
+  let m;
+  if ((m = tex.match(/^\\\[([\s\S]*)\\\]$/)) || (m = tex.match(/^\$\$([\s\S]*)\$\$$/))) return { tex: m[1].trim(), display: true };
+  if ((m = tex.match(/^\\\(([\s\S]*)\\\)$/)) || (m = tex.match(/^\$([\s\S]*)\$$/))) return { tex: m[1].trim(), display: false };
+  return { tex, display: !!display };
+};
+
+// Clipboard HTML from AI chats and web pages: recover each formula's TeX source
+// (KaTeX's annotation, MathJax / MathML, data attributes), drop copy buttons and
+// code-block banners, then let Obsidian turn the rest into Markdown.
+// Needs a DOM; the pure parts (restoreMath, fixAiMarkdown) are in core.js.
+
+const VPClip = {};
+
+const MO_TEX = {
+  '−': '-', '×': '\\times', '÷': '\\div', '·': '\\cdot', '⋅': '\\cdot', '±': '\\pm', '∓': '\\mp',
+  '≤': '\\le', '≥': '\\ge', '≠': '\\ne', '≈': '\\approx', '≡': '\\equiv', '∼': '\\sim', '≅': '\\cong',
+  '∝': '\\propto', '≪': '\\ll', '≫': '\\gg', '→': '\\to', '←': '\\leftarrow', '⇒': '\\Rightarrow',
+  '⇐': '\\Leftarrow', '⇔': '\\Leftrightarrow', '↔': '\\leftrightarrow', '↦': '\\mapsto', '∞': '\\infty',
+  '∈': '\\in', '∉': '\\notin', '∋': '\\ni', '⊂': '\\subset', '⊆': '\\subseteq', '⊃': '\\supset', '⊇': '\\supseteq',
+  '∪': '\\cup', '∩': '\\cap', '∅': '\\emptyset', '∀': '\\forall', '∃': '\\exists', '∂': '\\partial',
+  '∇': '\\nabla', '∑': '\\sum', '∏': '\\prod', '∫': '\\int', '∬': '\\iint', '∭': '\\iiint', '∮': '\\oint',
+  '…': '\\ldots', '⋯': '\\cdots', '⋮': '\\vdots', '⋱': '\\ddots', '′': "'", '″': "''", '∠': '\\angle',
+  '⊥': '\\perp', '∥': '\\parallel', '°': '^\\circ', '⟨': '\\langle', '⟩': '\\rangle', '∧': '\\land',
+  '∨': '\\lor', '¬': '\\neg', '⊕': '\\oplus', '⊗': '\\otimes', '∘': '\\circ', '{': '\\{', '}': '\\}',
+  '‖': '\\|', '⌊': '\\lfloor', '⌋': '\\rfloor', '⌈': '\\lceil', '⌉': '\\rceil', '∗': '*', '∣': '\\mid',
+  '⁡': '', '⁢': '', '⁣': '', '⁤': '',
+};
+const GREEK = {
+  'α': 'alpha', 'β': 'beta', 'γ': 'gamma', 'δ': 'delta', 'ε': 'varepsilon', 'ϵ': 'epsilon', 'ζ': 'zeta',
+  'η': 'eta', 'θ': 'theta', 'ϑ': 'vartheta', 'ι': 'iota', 'κ': 'kappa', 'λ': 'lambda', 'μ': 'mu', 'ν': 'nu',
+  'ξ': 'xi', 'π': 'pi', 'ϖ': 'varpi', 'ρ': 'rho', 'ϱ': 'varrho', 'σ': 'sigma', 'ς': 'varsigma', 'τ': 'tau',
+  'υ': 'upsilon', 'φ': 'varphi', 'ϕ': 'phi', 'χ': 'chi', 'ψ': 'psi', 'ω': 'omega', 'Γ': 'Gamma',
+  'Δ': 'Delta', 'Θ': 'Theta', 'Λ': 'Lambda', 'Ξ': 'Xi', 'Π': 'Pi', 'Σ': 'Sigma', 'Υ': 'Upsilon',
+  'Φ': 'Phi', 'Ψ': 'Psi', 'Ω': 'Omega', 'ℏ': 'hbar', 'ℓ': 'ell',
+};
+const FUNCS = new Set(['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan', 'sinh', 'cosh',
+  'tanh', 'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min', 'sup', 'inf', 'det', 'dim', 'ker', 'deg', 'gcd', 'arg', 'Pr']);
+const VARIANT = { bold: 'mathbf', 'double-struck': 'mathbb', script: 'mathcal', fraktur: 'mathfrak', 'sans-serif': 'mathsf', monospace: 'mathtt' };
+const BIG_OPS = /^\\(?:sum|prod|int|iint|iiint|oint|lim|max|min|sup|inf|bigcup|bigcap)$/;
+
+/** Join TeX pieces, keeping a space where a command would run into a letter. */
+function joinTex(parts) {
+  let out = '';
+  for (const p of parts) {
+    if (!p) continue;
+    if (/\\[A-Za-z]+$/.test(out) && /^[A-Za-z]/.test(p)) out += ' ';
+    out += p;
+  }
+  return out;
+}
+const group = (s) => (s.length === 1 || /^\\[A-Za-z]+$/.test(s) ? s : `{${s}}`);
+
+function tokenTex(text) {
+  return Array.from(text).map((ch) => (GREEK[ch] ? `\\${GREEK[ch]}` : (ch in MO_TEX ? MO_TEX[ch] : ch))).reduce((a, c) => joinTex([a, c]), '');
+}
+
+/** A small MathML → LaTeX converter for pages that keep MathML but no TeX (MathJax 3, Zhihu). */
+VPClip.mathmlToTex = function mathmlToTex(node) {
+  if (!node) return '';
+  if (node.nodeType === 3) return tokenTex(node.textContent.trim());
+  if (node.nodeType !== 1) return '';
+  const name = (node.localName || '').toLowerCase();
+  const kids = Array.from(node.children);
+  const conv = (n) => VPClip.mathmlToTex(n);
+  const all = () => joinTex(kids.map(conv));
+  const text = (node.textContent || '').trim();
+  switch (name) {
+    case 'math': case 'mrow': case 'mstyle': case 'mpadded': case 'menclose': case 'mtd':
+      if (name === 'mrow' && kids.length >= 2) {
+        const first = kids[0];
+        const last = kids[kids.length - 1];
+        const table = kids.find((k) => k.localName === 'mtable');
+        if (table && first.localName === 'mo') {
+          const env = { '(': 'pmatrix', '[': 'bmatrix', '|': 'vmatrix', '‖': 'Vmatrix', '{': last.localName === 'mo' && last.textContent.trim() === '}' ? 'Bmatrix' : 'cases' }[first.textContent.trim()];
+          if (env) return `\\begin{${env}}${conv(table)}\\end{${env}}`;
+        }
+      }
+      return all();
+    case 'semantics': {
+      const ann = kids.find((k) => k.localName === 'annotation' && /tex/i.test(k.getAttribute('encoding') || ''));
+      return ann ? ann.textContent.trim() : conv(kids[0]);
+    }
+    case 'annotation': case 'annotation-xml': case 'mphantom': case 'none': case 'mprescripts': return '';
+    case 'mi': {
+      const variant = VARIANT[node.getAttribute('mathvariant')];
+      if (text.length > 1 && !GREEK[text]) return FUNCS.has(text) ? `\\${text}` : `\\mathrm{${text}}`;
+      const t = tokenTex(text);
+      if (variant) return `\\${variant}{${t}}`;
+      return node.getAttribute('mathvariant') === 'normal' && /^[A-Za-z]$/.test(text) ? `\\mathrm{${text}}` : t;
+    }
+    case 'mn': return text;
+    case 'mo': return FUNCS.has(text) ? `\\${text}` : tokenTex(text);
+    case 'mtext': return text ? `\\text{${text}}` : '';
+    case 'ms': return `\\text{"${text}"}`;
+    case 'mspace': return '\\ ';
+    case 'msup': return `${group(conv(kids[0]))}^${group(conv(kids[1]))}`;
+    case 'msub': return `${group(conv(kids[0]))}_${group(conv(kids[1]))}`;
+    case 'msubsup': return `${group(conv(kids[0]))}_${group(conv(kids[1]))}^${group(conv(kids[2]))}`;
+    case 'mfrac': return node.getAttribute('linethickness') === '0' || node.getAttribute('linethickness') === '0px'
+      ? `\\binom{${conv(kids[0])}}{${conv(kids[1])}}` : `\\frac{${conv(kids[0])}}{${conv(kids[1])}}`;
+    case 'msqrt': return `\\sqrt{${all()}}`;
+    case 'mroot': return `\\sqrt[${conv(kids[1])}]{${conv(kids[0])}}`;
+    case 'mover': {
+      const base = conv(kids[0]);
+      const over = (kids[1] && kids[1].textContent || '').trim();
+      const accent = { '^': 'hat', 'ˆ': 'hat', '¯': 'bar', '‾': 'overline', '_': 'overline', '→': 'vec', '⃗': 'vec', '˙': 'dot', '¨': 'ddot', '~': 'tilde', '˜': 'tilde', '⏞': 'overbrace', '⌢': 'overarc' }[over];
+      if (accent) return `\\${accent}{${base}}`;
+      if (BIG_OPS.test(base)) return `${base}^${group(conv(kids[1]))}`;
+      return `\\overset{${conv(kids[1])}}{${base}}`;
+    }
+    case 'munder': {
+      const base = conv(kids[0]);
+      const under = (kids[1] && kids[1].textContent || '').trim();
+      if (under === '⏟') return `\\underbrace{${base}}`;
+      if (under === '_' || under === '¯') return `\\underline{${base}}`;
+      if (BIG_OPS.test(base)) return `${base}_${group(conv(kids[1]))}`;
+      return `\\underset{${conv(kids[1])}}{${base}}`;
+    }
+    case 'munderover': return `${group(conv(kids[0]))}_${group(conv(kids[1]))}^${group(conv(kids[2]))}`;
+    case 'mfenced': {
+      const open = node.getAttribute('open') ?? '(';
+      const close = node.getAttribute('close') ?? ')';
+      const sep = node.getAttribute('separators') ?? ',';
+      return `\\left${tokenTex(open) || '.'}${kids.map(conv).join(sep.trim()[0] || '')}\\right${tokenTex(close) || '.'}`;
+    }
+    case 'mtable': return kids.map(conv).join(' \\\\ ');
+    case 'mtr': case 'mlabeledtr': return kids.map(conv).join(' & ');
+    default: return all();
+  }
+};
+
+/** The TeX source inside a KaTeX / MathML element, if the page kept it. */
+function annotationTex(el) {
+  const a = el.querySelector('annotation[encoding="application/x-tex"], annotation[encoding="TeX"], annotation[encoding="application/x-latex"]');
+  return a ? a.textContent : null;
+}
+
+const ATTRS = ['data-math', 'data-latex', 'data-tex', 'data-formula', 'data-custom-copy-text', 'data-copy-text'];
+
+/**
+ * Replace every formula in doc with a placeholder token (see VP.mathToken) and
+ * return [{ tex, display }] in token order.
+ */
+VPClip.extractMath = function extractMath(doc) {
+  const maths = [];
+  const live = (el) => doc.body.contains(el);
+  const put = (el, tex, display) => {
+    tex = String(tex || '').trim();
+    if (!tex || !live(el)) return;
+    const token = VP.mathToken(maths.push({ tex, display: !!display }) - 1);
+    if (display) {
+      const p = doc.createElement('p');
+      p.textContent = token;
+      el.replaceWith(p);
+    } else {
+      el.replaceWith(doc.createTextNode(token));
+    }
+  };
+  const all = (sel) => Array.from(doc.querySelectorAll(sel));
+
+  // KaTeX (ChatGPT, DeepSeek, Claude, Qwen…): display wrappers first.
+  for (const el of all('.katex-display')) { const t = annotationTex(el); if (t != null) put(el, t, true); }
+  for (const el of all('.katex')) {
+    if (!live(el)) continue;
+    const t = annotationTex(el);
+    if (t != null) put(el, t, false);
+    else { const m = el.querySelector('math'); if (m) put(el, VPClip.mathmlToTex(m), false); }
+  }
+  // MathJax 3: the assistive MathML holds the formula.
+  for (const el of all('mjx-container')) {
+    const m = el.querySelector('math');
+    if (!m) continue;
+    const display = el.getAttribute('display') === 'true' || m.getAttribute('display') === 'block';
+    put(el, annotationTex(m) ?? VPClip.mathmlToTex(m), display);
+  }
+  // MathJax 2: <script type="math/tex">, with rendered copies beside it.
+  for (const el of all('script[type^="math/tex"]')) {
+    let prev = el.previousElementSibling;
+    while (prev && /MathJax/.test(prev.getAttribute('class') || '')) { const p = prev.previousElementSibling; prev.remove(); prev = p; }
+    put(el, el.textContent, /mode\s*=\s*display/.test(el.getAttribute('type')));
+  }
+  // Sites that store the source in an attribute (Gemini data-math, Zhihu data-tex, …).
+  for (const el of all(ATTRS.map((a) => `[${a}]`).join(','))) {
+    const name = ATTRS.find((a) => el.hasAttribute(a));
+    const value = el.getAttribute(name);
+    if (/copy-text/.test(name) && !/[\\^_$]/.test(value)) continue;
+    const cls = el.getAttribute('class') || '';
+    const { tex, display } = VP.unwrapTex(value, /block|display/i.test(cls) || el.localName === 'div');
+    put(el, tex, display);
+  }
+  for (const el of all('img[eeimg]')) put(el, el.getAttribute('alt'), false);
+  // Bare MathML.
+  for (const el of all('math')) put(el, annotationTex(el) ?? VPClip.mathmlToTex(el), el.getAttribute('display') === 'block');
+  return maths;
+};
+
+/** Drop what copying a chat answer drags along: buttons, icons, code-block banners. */
+VPClip.cleanDoc = function cleanDoc(doc) {
+  const isBanner = (el) => el && !el.querySelector('pre, code, table')
+    && (el.querySelector('button') || /banner|header|toolbar|lang|copy/i.test(el.getAttribute('class') || ''))
+    && (el.textContent || '').trim().length < 60;
+  for (const pre of Array.from(doc.querySelectorAll('pre'))) {
+    // Banners next to or inside a code block ("python  Copy  Download") name the language and hold buttons.
+    let lang = '';
+    const banners = [pre.previousElementSibling, pre.nextElementSibling, ...Array.from(pre.children)].filter(isBanner);
+    for (const b of banners) {
+      Array.from(b.querySelectorAll('button')).forEach((x) => x.remove());
+      const word = (b.textContent || '').trim().split(/\s+/)[0] || '';
+      if (!lang && /^[A-Za-z][\w+#.-]{0,19}$/.test(word)) lang = word.toLowerCase();
+      b.remove();
+    }
+    let code = pre.querySelector('code');
+    if (!code) {
+      code = doc.createElement('code');
+      code.textContent = pre.textContent;
+    }
+    if (lang && !/language-/.test(code.getAttribute('class') || '')) code.setAttribute('class', `language-${lang}`);
+    pre.replaceChildren(code);
+  }
+  for (const el of Array.from(doc.querySelectorAll('button, svg, style, script, noscript, template'))) el.remove();
+};
+
+/**
+ * Clipboard HTML → Markdown with formulas as $…$ / $$…$$.
+ * Returns { markdown, mathCount }.
+ */
+VPClip.htmlToAiMarkdown = function htmlToAiMarkdown(html, toMarkdown) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const maths = VPClip.extractMath(doc);
+  VPClip.cleanDoc(doc);
+  const markdown = VP.restoreMath(toMarkdown(doc.body), maths);
+  return { markdown: VP.fixAiMarkdown(markdown, { fromHtml: true }).trim(), mathCount: maths.length };
+};
+
 // Plugin entry: command, editor menu item, clipboard handling and settings tab.
 
 const PLACEHOLDER_PREFIX = '⏳ Transcribing image…';
@@ -401,6 +793,42 @@ async function readClipboardImage(maxSide) {
   return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
 }
 
+/** The clipboard's HTML and plain text (either may be empty), or null when it holds neither. */
+async function readClipboardText() {
+  try {
+    const items = await navigator.clipboard.read();
+    let html = '';
+    let text = '';
+    for (const item of items) {
+      if (!html && item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
+      if (!text && item.types.includes('text/plain')) text = await (await item.getType('text/plain')).text();
+    }
+    return html || text ? { html, text } : null;
+  } catch (err) {
+    if (err && err.name === 'DataError') return null;
+    const native = nativeClipboard();
+    if (!native) throw new Error(`Could not read the clipboard (${(err && err.message) || err}).`);
+    const html = native.readHTML();
+    const text = native.readText();
+    return html || text ? { html, text } : null;
+  }
+}
+
+/** Whether the cursor sits inside a fenced code block, where pasted text must stay as it is. */
+function cursorInCode(editor) {
+  const line = editor.getCursor('from').line;
+  let fence = null;
+  for (let i = 0; i < line; i++) {
+    const m = editor.getLine(i).match(/^\s*(`{3,}|~{3,})/);
+    if (!m) continue;
+    if (!fence) fence = m[1];
+    else if (m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
+  }
+  return !!fence;
+}
+
+const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
+
 class VisionPastePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
@@ -428,6 +856,41 @@ class VisionPastePlugin extends Plugin {
         .setIcon('square-code')
         .setSection('clipboard')
         .onClick(() => this.pasteImage(editor, 'pseudocode')));
+      menu.addItem((item) => item
+        .setTitle('Paste AI chat text')
+        .setIcon('clipboard-check')
+        .setSection('clipboard')
+        .onClick(() => this.pasteAiText(editor)));
+    }));
+
+    this.addCommand({
+      id: 'paste-ai-text',
+      name: 'Paste text from an AI chat',
+      editorCallback: (editor) => this.pasteAiText(editor),
+    });
+
+    this.addCommand({
+      id: 'fix-ai-formatting',
+      name: 'Fix AI chat formatting in selection or note',
+      editorCallback: (editor) => this.fixFormatting(editor),
+    });
+
+    // Normal paste: keep formulas copied from rendered pages and, if enabled, fix AI Markdown.
+    this.registerEvent(this.app.workspace.on('editor-paste', (evt, editor) => {
+      if (evt.defaultPrevented || !evt.clipboardData) return;
+      if (evt.clipboardData.files && evt.clipboardData.files.length) return;
+      if (!this.settings.pasteMath && !this.settings.fixOnPaste) return;
+      if (cursorInCode(editor)) return;
+      let out = null;
+      try {
+        out = this.convertText({ html: evt.clipboardData.getData('text/html'), text: evt.clipboardData.getData('text/plain') }, false);
+      } catch (err) {
+        console.error('[vision-paste]', err);
+        return; // fall back to Obsidian's own paste
+      }
+      if (out == null) return;
+      evt.preventDefault();
+      editor.replaceSelection(out);
     }));
 
     this.addSettingTab(new VisionPasteSettingTab(this.app, this));
@@ -439,6 +902,54 @@ class VisionPastePlugin extends Plugin {
 
   async saveSettings() {
     await this.saveData(this.settings);
+  }
+
+  /**
+   * Turn clipboard contents into Markdown. fromCommand: the user asked for it, so
+   * always convert; on a normal paste return null to let Obsidian paste as usual
+   * unless there is something to fix.
+   */
+  convertText({ html, text }, fromCommand) {
+    if (html && (fromCommand || this.settings.pasteMath)) {
+      const result = VPClip.htmlToAiMarkdown(html, htmlToMarkdown);
+      if (result.mathCount) return result.markdown;
+      // Rendered text without formulas: its HTML keeps headings, lists and tables that the plain text lost.
+      if (fromCommand && !VP.looksLikeMarkdown(text) && STRUCTURED_HTML.test(html)) return result.markdown;
+    }
+    if (!text) return fromCommand ? '' : null;
+    if (!fromCommand && !this.settings.fixOnPaste) return null;
+    const fixed = VP.fixAiMarkdown(text);
+    if (!fromCommand && fixed === text) return null;
+    return fromCommand ? fixed.trim() : fixed;
+  }
+
+  async pasteAiText(editor) {
+    let clip;
+    try {
+      clip = await readClipboardText();
+    } catch (err) {
+      new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      return;
+    }
+    const out = clip ? this.convertText(clip, true) : '';
+    if (!out) {
+      new Notice('There is no text on the clipboard.');
+      return;
+    }
+    editor.replaceSelection(out);
+  }
+
+  fixFormatting(editor) {
+    const hasSelection = editor.somethingSelected();
+    const before = hasSelection ? editor.getSelection() : editor.getValue();
+    const after = VP.fixAiMarkdown(before);
+    if (after === before) {
+      new Notice('Nothing to fix.');
+      return;
+    }
+    if (hasSelection) editor.replaceSelection(after);
+    else editor.replaceRange(after, { line: 0, ch: 0 }, editor.offsetToPos(before.length));
+    new Notice(hasSelection ? 'Fixed the selection.' : 'Fixed the note.', 2000);
   }
 
   /** mode: 'markdown' (text and math) or 'pseudocode' (a ```pseudo block for Pseudocode Suite). */
@@ -522,6 +1033,22 @@ class VisionPasteSettingTab extends PluginSettingTab {
         + '(bind hotkeys in Settings → Hotkeys) or use the editor\'s right-click menu. The image is sent to the API below.',
       cls: 'setting-item-description',
     });
+
+    new Setting(containerEl).setName('Pasting from AI chats').setHeading();
+
+    new Setting(containerEl)
+      .setName('Keep formulas when pasting from web pages')
+      .setDesc('Select an answer in ChatGPT, DeepSeek, Claude, Gemini, Qwen, Doubao, Zhihu and the like, copy it and paste it as usual: '
+        + 'formulas arrive as $…$ and $$…$$ LaTeX instead of garbled text. Works offline; pages that keep no formula source (such as Kimi) cannot be recovered.')
+      .addToggle((t) => t.setValue(s.pasteMath).onChange(async (v) => { s.pasteMath = v; await save(); }));
+
+    new Setting(containerEl)
+      .setName('Fix AI Markdown on every paste')
+      .setDesc('Also fix text copied with a chat\'s copy button when pasting as usual: \\( \\) and \\[ \\] math, citation markers, '
+        + 'bold ending in punctuation. Off: use "Paste text from an AI chat" or "Fix AI chat formatting" instead.')
+      .addToggle((t) => t.setValue(s.fixOnPaste).onChange(async (v) => { s.fixOnPaste = v; await save(); }));
+
+    new Setting(containerEl).setName('Vision model').setHeading();
 
     const preset = VP.presetFor(s);
     new Setting(containerEl)

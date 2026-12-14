@@ -4,6 +4,8 @@ Paste a screenshot of lecture slides, a textbook page or a formula, and get Mark
 
 A screenshot of an algorithm (CLRS-style pseudocode, LaTeX `algorithmic`, or code in Python, C, Java…) can also be pasted as a ` ```pseudo ` block in the format of the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin, which renders it like a textbook.
 
+It also **pastes answers from AI chats** without losing formulas: select an answer in ChatGPT, DeepSeek, Claude, Gemini, Qwen, Doubao or Zhihu, copy, paste, and the formulas arrive as `$…$` / `$$…$$` LaTeX instead of garbled text. Text copied with a chat's copy button gets its formatting fixed too. This part works offline.
+
 The image is transcribed by a vision model of your choice, through any of the common API formats:
 
 - **OpenAI compatible** (chat completions): OpenAI, OpenRouter, DeepSeek, Qwen (Alibaba Cloud Model Studio), Zhipu GLM, Moonshot Kimi, local servers such as Ollama and LM Studio, and API gateways.
@@ -55,10 +57,36 @@ Run **Vision Paste: Paste clipboard image as pseudocode** (or right-click → **
 
 Install Pseudocode Suite to see it typeset and to edit it in its visual builder; without it the block shows as plain code. Several algorithms in one screenshot become several blocks. Before inserting, the plugin drops any text around the LaTeX, re-indents it two spaces per level and removes a leading “each” from `\ForAll` (Pseudocode Suite writes “for each” itself).
 
+## Pasting from AI chats
+
+Rendered answers hide each formula's LaTeX source in the page (KaTeX keeps it in a MathML annotation, MathJax in MathML, Gemini and Zhihu in attributes). When you copy a selection, that source comes along in the clipboard's HTML. Vision Paste reads it, so with **Keep formulas when pasting from web pages** on (the default) a normal <kbd>Cmd/Ctrl</kbd>+<kbd>V</kbd> gives
+
+```markdown
+- 当 $r<R$ 时，$E=\frac{\rho r}{3\varepsilon_0}$
+- 当 $r\ge R$ 时：
+
+    $$
+    E=\frac{Q}{4\pi\varepsilon_0 r^2}
+    $$
+```
+
+instead of `当 r<Rr<R 时`. Headings, lists, tables and code blocks are kept; copy buttons and code-block banners (“python Copy”) are dropped. Pages that render formulas without keeping their source (Kimi, ERNIE Bot) cannot be recovered; use their copy button instead.
+
+Text copied with a chat's **copy button** is already Markdown, but often in a form Obsidian does not render. **Paste text from an AI chat** (or right-click → **Paste AI chat text**) pastes it fixed, and **Fix AI chat formatting in selection or note** fixes text that is already in a note. Turn on **Fix AI Markdown on every paste** to have normal pastes fixed as well. The fixes:
+
+- `\(…\)` → `$…$` and `\[…\]` → `$$…$$`, keeping the indent under list items; one-line `$$…$$` split onto lines of its own; `$ x $` → `$x$`.
+- Bold that ends in punctuation and runs into text (`**注意：**后文`, shown with its asterisks) → `**注意**：后文`.
+- Citation markers (`【4:0†source】`, `[citation:3]`) and invisible characters removed; `•` bullets turned into list items.
+- A `---` line right under text (which would turn the text into a heading) gets a blank line before it.
+
+Code blocks, inline code and front matter are never changed, and nothing happens when you paste inside a code block.
+
 ## Settings
 
 | Setting | |
 |---|---|
+| Keep formulas when pasting from web pages | On by default. A normal paste of a rendered answer keeps its formulas as LaTeX. |
+| Fix AI Markdown on every paste | Off by default. Also fix copy-button Markdown on a normal paste. |
 | Preset | Fills in the API format and base URL for OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, Qwen, GLM, Kimi, Ollama or LM Studio. |
 | API format | OpenAI compatible, Anthropic or Gemini. Requests go to `{base}/chat/completions`, `{base}/messages` or `{base}/models/{model}:generateContent`. |
 | Base URL | For example `https://api.openai.com/v1`, `https://api.anthropic.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, `http://localhost:11434/v1`. |
@@ -72,7 +100,7 @@ The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` a
 
 ## Privacy and network use
 
-The plugin makes a network request **only when you run the command**, and only to the base URL you configured. The request contains the clipboard image (scaled down as set above) and the prompt; nothing else from your vault is sent. What happens to the image afterwards is up to that provider; use a local server (Ollama, LM Studio) if it must not leave your computer.
+Pasting and fixing text from AI chats happens entirely on your computer. The plugin makes a network request **only when you run an image command**, and only to the base URL you configured. The request contains the clipboard image (scaled down as set above) and the prompt; nothing else from your vault is sent. What happens to the image afterwards is up to that provider; use a local server (Ollama, LM Studio) if it must not leave your computer.
 
 The API key is stored in plain text in `.obsidian/plugins/vision-paste/data.json` inside your vault. Keep that in mind if you sync or publish your vault.
 

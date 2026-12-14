@@ -4,6 +4,8 @@
 
 算法截图（CLRS 风格伪代码、LaTeX `algorithmic`，或 Python、C、Java 等代码）还可以粘贴成 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件格式的 ` ```pseudo ` 代码块，由它排版成教材里的样子。
 
+它还能**无损粘贴 AI 对话里的回答**：在 ChatGPT、DeepSeek、Claude、Gemini、通义千问、豆包、知乎里选中回答，复制、粘贴，公式就以 `$…$` / `$$…$$` 的 LaTeX 进来，不再是乱码。用复制按钮复制的文本，排版问题也能修好。这部分完全离线。
+
 识别由你选择的视觉模型完成，支持常见的三种 API 格式：
 
 - **OpenAI 兼容**（chat completions）：OpenAI、OpenRouter、DeepSeek、通义千问（阿里云百炼）、智谱 GLM、Kimi，以及 Ollama、LM Studio 等本地服务和各类 API 网关。
@@ -43,10 +45,36 @@
 
 装了 Pseudocode Suite 才会排版显示，也能用它的可视化编辑器继续改；没装时显示为普通代码。一张图里有几个算法就生成几个代码块。插入前插件会去掉 LaTeX 前后的多余文字，按每层两个空格重新缩进，并去掉 `\ForAll` 里开头多余的 “each”（Pseudocode Suite 会自己写 “for each”）。
 
+## 从 AI 对话粘贴
+
+网页上渲染好的公式会把 LaTeX 源码藏在页面里（KaTeX 放在 MathML 注释里，MathJax 放在 MathML 里，Gemini 和知乎放在属性里），复制选区时这些源码会跟着进入剪贴板的 HTML。Vision Paste 读取它们，所以开着 **Keep formulas when pasting from web pages**（默认开）时，普通的 <kbd>Cmd/Ctrl</kbd>+<kbd>V</kbd> 得到的是
+
+```markdown
+- 当 $r<R$ 时，$E=\frac{\rho r}{3\varepsilon_0}$
+- 当 $r\ge R$ 时：
+
+    $$
+    E=\frac{Q}{4\pi\varepsilon_0 r^2}
+    $$
+```
+
+而不是 `当 r<Rr<R 时`。标题、列表、表格和代码块都会保留，复制按钮和代码块顶栏（“python 复制”）会去掉。只渲染不保留源码的页面（Kimi、文心一言）没法还原，请改用它们的复制按钮。
+
+用**复制按钮**复制的内容本身就是 Markdown，但常有 Obsidian 渲染不了的写法。**Paste text from an AI chat**（或右键 → **Paste AI chat text**）粘贴时顺便修好；**Fix AI chat formatting in selection or note** 修已经在笔记里的文字；打开 **Fix AI Markdown on every paste** 则普通粘贴也会修。修的内容：
+
+- `\(…\)` → `$…$`，`\[…\]` → `$$…$$`，列表项下的缩进保留；单行的 `$$…$$` 拆成独立几行；`$ x $` → `$x$`。
+- 以标点结尾、后面紧跟文字的粗体（`**注意：**后文`，会显示星号）→ `**注意**：后文`。
+- 去掉引用标记（`【4:0†source】`、`[citation:3]`）和不可见字符；`•` 开头的行变成列表项。
+- 紧跟在文字下一行的 `---`（会把那行变成标题）前面补一个空行。
+
+代码块、行内代码和 front matter 不会被改动；在代码块里粘贴时什么也不做。
+
 ## 设置
 
 | 设置 | 说明 |
 |---|---|
+| Keep formulas when pasting from web pages | 默认开。普通粘贴渲染好的回答时，公式保留为 LaTeX。 |
+| Fix AI Markdown on every paste | 默认关。普通粘贴时也修复复制按钮得到的 Markdown。 |
 | Preset | 一键填入 OpenAI、Anthropic、Gemini、OpenRouter、DeepSeek、通义千问、GLM、Kimi、Ollama、LM Studio 的 API 格式和地址。 |
 | API format | OpenAI 兼容、Anthropic 或 Gemini。请求分别发到 `{base}/chat/completions`、`{base}/messages`、`{base}/models/{model}:generateContent`。 |
 | Base URL | 例如 `https://api.openai.com/v1`、`https://api.anthropic.com/v1`、`https://generativelanguage.googleapis.com/v1beta`、`http://localhost:11434/v1`。 |
@@ -60,7 +88,7 @@
 
 ## 隐私与网络
 
-插件**只在你执行命令时**发起网络请求，而且只发到你配置的 Base URL。请求里只有剪贴板图片（按上面的设置缩放）和提示词，不会发送库里的其他内容。图片之后如何处理取决于服务商；如果图片不能离开本机，请用本地服务（Ollama、LM Studio）。
+从 AI 对话粘贴、修复排版都在本机完成。插件**只在你执行图片命令时**发起网络请求，而且只发到你配置的 Base URL。请求里只有剪贴板图片（按上面的设置缩放）和提示词，不会发送库里的其他内容。图片之后如何处理取决于服务商；如果图片不能离开本机，请用本地服务（Ollama、LM Studio）。
 
 API key 以明文保存在库里的 `.obsidian/plugins/vision-paste/data.json`。同步或公开库时请注意。
 

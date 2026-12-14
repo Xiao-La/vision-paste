@@ -3,6 +3,7 @@
 
 src/ holds plain scripts that share one module scope, concatenated in ORDER:
   core.js — presets, request building, response parsing, Markdown cleanup (no Obsidian dependency)
+  clip.js — clipboard HTML: formulas from KaTeX / MathJax / MathML, copy-button clutter (DOM only)
   main.js — plugin entry (command, editor menu, clipboard, settings tab)
 
 Run from this directory:  python3 build.py
@@ -26,11 +27,12 @@ const {
   Notice,
   requestUrl,
   arrayBufferToBase64,
+  htmlToMarkdown,
 } = require('obsidian');
 
 """
 
-ORDER = ["core.js", "main.js"]
+ORDER = ["core.js", "clip.js", "main.js"]
 
 
 def main():
