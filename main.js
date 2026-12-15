@@ -20,11 +20,15 @@ const VP = {};
 VP.DEFAULT_PROMPT = [
   'Transcribe the image into Markdown exactly as it appears.',
   'Rules:',
-  '1. Inline math uses $...$. Display math uses $$...$$ with each $$ on a line of its own. Never use \\( \\) or \\[ \\].',
-  '2. Keep the original language, paragraphs, line breaks, numbering and punctuation. Do not translate, summarize or add anything.',
-  '3. Use aligned, cases, pmatrix and similar environments for multi-line math.',
-  '4. Turn tables into Markdown tables.',
-  '5. Output only the transcription: no explanations and no code fences.',
+  '1. Every formula, variable and mathematical symbol goes in math, however short: $...$ inline, $$...$$ for display math with each $$ on a line of its own. Never use \\( \\) or \\[ \\], and never put plain variables in \\text{}.',
+  '2. Keep the original language, wording, numbering, punctuation and bold. Do not translate, summarize, correct or add anything, and write each part once.',
+  '3. Keep paragraphs, but join lines that were only wrapped to fit the width. Bullets become "- " items, nested by four spaces. A wide gap between two parts of a line becomes one space.',
+  '4. Use aligned, cases, pmatrix and similar environments for multi-line math.',
+  '5. Turn tables into Markdown tables; truth tables, Karnaugh maps and numbered proofs with a reason for each step are tables too. Write | inside math in a table as \\mid or \\lvert \\rvert.',
+  '6. Put program code in a fenced code block with its language.',
+  '7. Do not describe drawings (circuits, diagrams, plots, photos) and do not copy the labels inside them: write [figure] on a line of its own where the drawing is.',
+  '8. Leave out page headers, footers, page numbers and watermarks. Use no HTML, also no entities such as &nbsp; or &emsp;.',
+  '9. Output only the transcription: no explanations and no code fence around it.',
 ].join('\n');
 
 VP.PSEUDOCODE_PROMPT = [
@@ -55,12 +59,16 @@ VP.PSEUDOCODE_PROMPT = [
 VP.FIGURE_PROMPT = [
   'Redraw the figure in the image as source for Figure Suite, an Obsidian plugin that draws algorithm, data-structure and theory figures from text. Its syntax reference follows the rules.',
   'Rules:',
-  '1. Pick the block kinds that match the picture (array, table, tree, graph, list, chains, plot, sets, seq, timeline). Combine them with panel, arrow, link and text when the image has several parts or pointers between parts.',
-  '2. Reproduce the content exactly: every value, label, node, edge, weight, pointer, index, brace, highlighted or coloured cell or node (shade: or @colour), caption and sub-figure letter such as (a).',
-  '3. Labels are TeX math: x_1, \\infty, \\le, NIL. Quote labels that contain spaces. Keep text in its original language.',
-  '4. Check every edge: which end has the arrowhead, and which label belongs to it. Two curved edges between the same nodes usually go in opposite directions.',
-  '5. Match the arrangement: choose the layout option that puts nodes where the image has them (layered with dir=right or dir=down, line, circle, grid), or give coordinates when none does. Put pointers, braces and notes on the same side (above or below) as in the image, and pick the nearest named colour.',
-  '6. Output only the Figure Suite source: no explanations and no code fences.',
+  '1. Pick the block kinds that match the picture (array, table, tree, graph, list, chains, plot, sets, seq, timeline). Anything with a root and children is a tree, also syntax trees, decision trees and heaps; use graph for the rest. Combine blocks with panel, arrow, link and text when the image has several parts; these start at the left margin, never inside a graph. Steps drawn below each other are joined by arrow dir=down. The caption of a part goes on its panel line: panel (a) before.',
+  '2. Reproduce the content exactly: every value, label, node, edge, weight, pointer, brace, coloured cell or node, caption and sub-figure letter such as (a). Add nothing that is not there: write array index=none on the block line unless the image shows indices, and _ for a cell that is empty.',
+  '3. Node shapes as drawn: rectangles are box (tree shape=box, or box on the node line), circles are circle, and labels without any outline are none (tree shape=none).',
+  '4. Labels are TeX math: x_1, \\infty, \\le, \\alpha, NIL. Words are \\text{rainy}. Commands take one backslash, also inside quotes; two backslashes and a space start a new line: "\\alpha = 3 \\\\ \\beta = 2". A label with a space anywhere in it must be in double quotes: "\\langle 1,2,3 \\rangle", "n - 1". Do not use \\left, \\right or $ in labels. Keep text in its original language.',
+  '5. Tree: the label of the edge to the parent and its style go on the line of the child: "\\langle 1,2,3 \\rangle" box edge=\\le thick ecolor=orange. A lone child on the right needs _ as its left sibling, and one on the left needs _ after it.',
+  '6. Graph: give every node a short unique id on one line of its own, with all its options, then list the edges: a (0,1) "x" above=3. When several nodes show the same label, their ids differ: p1 (0,0) "P" and p2 (2,0) "P". A small dot with its name beside it is v1 (0,1) "" point above=v_1, with left=, right= or below= when the name is there. An empty circle is a (0,0) "" circle.',
+  '7. Graph edges: a -> b, a -- b for lines without arrowheads, then the label, then options: a -> b "x" bend=20 red thick. Never attach @colour to an edge label. Check every edge: which end has the arrowhead, which nodes it really joins where lines cross, and which label belongs to it. Two curved edges between the same nodes usually go in opposite directions.',
+  '8. Arrangement: unless the graph is a plain chain, give every node coordinates read off the image (x to the right, y up, neighbours about 1 to 2 apart), so that rows, columns and shapes stay as drawn. Put pointers, braces and notes on the same side as in the image.',
+  '9. Draw on the default white background with the default black lines, also when the image is light on dark. Use colour only where it carries meaning (highlighted nodes, cells or edges), as the nearest named colour.',
+  '10. Output only the Figure Suite source: no explanations and no code fences.',
 ].join('\n');
 
 /** API formats, keyed by settings.format. */
@@ -89,14 +97,49 @@ VP.DEFAULT_SETTINGS = {
   baseUrl: '',
   apiKey: '',
   model: '',
+  backupModel: '',
   prompt: VP.DEFAULT_PROMPT,
   pseudoPrompt: VP.PSEUDOCODE_PROMPT,
   maxSide: 2000,
   figurePrompt: VP.FIGURE_PROMPT,
-  figureThinking: true,
+  figureThinking: false,
   embedAction: 'below',
   pasteMath: true,
   fixOnPaste: false,
+};
+
+/** Fingerprints of the default prompts up to 1.4.0, which that version wrote into data.json. */
+const FORMER_DEFAULTS = { prompt: ['1nbvw1v'], pseudoPrompt: ['z4m41t'], figurePrompt: ['1n24vir'] };
+const PROMPT_KEYS = Object.keys(FORMER_DEFAULTS);
+
+const fingerprint = (s) => {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+};
+
+/** Settings from data.json: a stored prompt that is an older default becomes the current one. */
+VP.readSettings = function readSettings(stored) {
+  const s = Object.assign({}, VP.DEFAULT_SETTINGS, stored);
+  for (const k of PROMPT_KEYS) {
+    if (typeof s[k] !== 'string' || !s[k].trim() || FORMER_DEFAULTS[k].includes(fingerprint(s[k]))) s[k] = VP.DEFAULT_SETTINGS[k];
+  }
+  return s;
+};
+
+/** Settings for data.json: default prompts are left out, so they follow the plugin's updates. */
+VP.storedSettings = function storedSettings(settings) {
+  const s = Object.assign({}, settings);
+  for (const k of PROMPT_KEYS) if (s[k] === VP.DEFAULT_SETTINGS[k]) delete s[k];
+  return s;
+};
+
+/** Stands for a drawing that was left out of a transcription. */
+VP.FIGURE_MARK = '*[figure]*';
+
+/** Drop <think> blocks, also one that was opened before the answer began. */
+VP.stripThinking = function stripThinking(text) {
+  return String(text || '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').replace(/^[\s\S]*<\/think(?:ing)?>/i, '');
 };
 
 VP.trimSlash = function trimSlash(url) {
@@ -108,19 +151,27 @@ VP.presetFor = function presetFor(settings) {
   return VP.PRESETS.find((p) => p.format === settings.format && p.baseUrl === base) || null;
 };
 
+/** Some models reason at length whatever the request says; on plain copying work that only costs time or ends in an empty answer. */
+VP.DIRECT_HINT = 'Answer right away, without deliberating or double-checking.';
+
 /**
  * Build the HTTP request for one image.
  * image: { base64, mime } (mime like 'image/png'). prompt: the instruction; defaults to settings.prompt.
- * opts.think: ask the model to reason first (Anthropic thinking, Gemini thinkingConfig;
- * OpenAI-compatible APIs have no common switch, so nothing is added there).
+ * opts.think: true asks the model to reason first (Anthropic thinking, Gemini thinkingConfig;
+ * OpenAI-compatible APIs decide it through the model). false asks it not to, with the
+ * format's switch and DIRECT_HINT. Left out: nothing is added.
+ * opts.plain: leave the switches out, for servers and models that reject them.
  * Returns { url, headers, body } with body already a JSON string.
  */
 VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
   const think = !!(opts && opts.think);
+  const direct = !!opts && opts.think === false;
+  const plain = !!(opts && opts.plain);
   const base = VP.trimSlash(settings.baseUrl);
   const key = String(settings.apiKey || '').trim();
   const model = String(settings.model || '').trim();
   prompt = prompt || settings.prompt || VP.DEFAULT_PROMPT;
+  if (direct) prompt += `\n\n${VP.DIRECT_HINT}`;
   const headers = { 'Content-Type': 'application/json' };
 
   if (settings.format === 'anthropic') {
@@ -132,7 +183,8 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
       body: JSON.stringify({
         model,
         max_tokens: think ? 24000 : 8192,
-        ...(think ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
+        ...(think && !plain ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
+        ...(direct && !plain ? { thinking: { type: 'disabled' } } : {}),
         messages: [{
           role: 'user',
           content: [
@@ -157,7 +209,8 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
             { inline_data: { mime_type: image.mime, data: image.base64 } },
           ],
         }],
-        ...(think ? { generationConfig: { thinkingConfig: { thinkingBudget: 12000 } } } : {}),
+        ...(think && !plain ? { generationConfig: { thinkingConfig: { thinkingBudget: 12000 } } } : {}),
+        ...(direct && !plain ? { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } } : {}),
       }),
     };
   }
@@ -170,6 +223,7 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
     body: JSON.stringify({
       model,
       stream: false,
+      ...(direct && !plain ? { thinking: { type: 'disabled' } } : {}),
       messages: [{
         role: 'user',
         content: [
@@ -195,6 +249,86 @@ VP.parseResponse = function parseResponse(format, json) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) return content.filter((p) => p && p.type === 'text').map((p) => p.text).join('');
   return '';
+};
+
+/** Whether the answer stopped at the token limit, so its end is missing. */
+VP.isTruncated = function isTruncated(format, json) {
+  if (!json || typeof json !== 'object') return false;
+  if (format === 'anthropic') return json.stop_reason === 'max_tokens';
+  const first = (json.candidates || json.choices || [])[0] || {};
+  return format === 'gemini' ? first.finishReason === 'MAX_TOKENS' : first.finish_reason === 'length';
+};
+
+/** Seconds to wait for an answer before giving up. */
+VP.TIMEOUT = { direct: 90, figure: 180, think: 240 };
+
+/** Seconds without an answer after which a backup model is asked as well. */
+VP.SLOW = { detect: 6, text: 12, figure: 20, think: 90 };
+
+/**
+ * The first answer out of a main and a backup model. The backup is started when the main
+ * one fails or has not answered after `seconds`; the main one can still win after that.
+ * Rejects with the main model's error when both fail.
+ */
+VP.firstAnswer = function firstAnswer(main, backup, wait, seconds) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let started = false;
+    let mainError = null;
+    let backupFailed = false;
+    const win = (answer) => { settled = true; resolve(answer); };
+    const lose = () => { if (mainError && backupFailed) { settled = true; reject(mainError); } };
+    const startBackup = () => {
+      if (started || settled) return;
+      started = true;
+      backup().then(win, () => { backupFailed = true; lose(); });
+    };
+    main().then(win, (err) => { mainError = err; startBackup(); lose(); });
+    wait(seconds * 1000).then(startBackup);
+  });
+};
+
+/**
+ * Ask the model, riding out what goes wrong in practice: a server that rejects the
+ * thinking switch (asked again without it), a busy or failing server, an empty answer
+ * or a dropped connection (asked once more, unless opts.once). A timeout is not repeated.
+ * send(request, seconds) resolves to { status, json, text } and rejects with
+ * { timeout: true } or a network error. wait(ms) pauses.
+ * Resolves to { text, truncated, plain }; plain: the switches had to be left out.
+ */
+VP.ask = async function ask(send, wait, settings, image, prompt, opts) {
+  const o = Object.assign({}, opts);
+  const seconds = o.seconds || (o.think ? VP.TIMEOUT.think : VP.TIMEOUT.direct);
+  let again = !o.once;
+  for (;;) {
+    const request = VP.buildRequest(settings, image, prompt, o);
+    let problem;
+    let res = null;
+    try {
+      res = await send(request, seconds);
+    } catch (err) {
+      if (err && err.timeout) throw new Error(`The model did not answer within ${seconds} seconds.`);
+      problem = new Error(`Could not reach ${request.url}. Is the server running and the base URL right?`);
+    }
+    if (res) {
+      const ok = res.status >= 200 && res.status < 300;
+      if (ok) {
+        const text = VP.stripThinking(VP.parseResponse(settings.format, res.json));
+        if (text.trim()) return { text, truncated: VP.isTruncated(settings.format, res.json), plain: !!o.plain };
+        problem = new Error('The model returned no text.');
+      } else {
+        problem = new Error(VP.describeError(res.status, res.json, res.text));
+        if ((res.status === 400 || res.status === 422) && !o.plain && o.think !== undefined) {
+          o.plain = true;
+          continue;
+        }
+        if (res.status < 500 && res.status !== 408 && res.status !== 429) throw problem;
+      }
+    }
+    if (!again) throw problem;
+    again = false;
+    await wait(res && res.status === 429 ? 3000 : 800);
+  }
 };
 
 /** A short, human-readable reason for a failed HTTP response. */
@@ -263,17 +397,115 @@ VP.fitAsBlock = function fitAsBlock(text, before, after) {
   return out;
 };
 
+/** Put the $$ of multi-line display math on lines of their own; code blocks stay as they are. */
+VP.splitDisplayMath = function splitDisplayMath(text) {
+  const out = [];
+  let fence = null;
+  let open = null; // indent of the $$ block being read
+  for (const line of text.split('\n')) {
+    const f = line.match(/^\s*(`{3,}|~{3,})/);
+    if (open == null && f) {
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      out.push(line);
+      continue;
+    }
+    if (fence) { out.push(line); continue; }
+    if (open == null) {
+      const one = line.match(/^(\s*)\$\$(.+?)\$\$\s*([.,;:。，；：]?)\s*$/);
+      const start = line.match(/^(\s*)\$\$(.*)$/);
+      if (one && !one[2].includes('$')) {
+        out.push(`${one[1]}$$`, `${one[1]}${one[2].trim()}${one[3]}`, `${one[1]}$$`);
+      } else if (start && !start[2].includes('$')) {
+        open = start[1];
+        out.push(`${open}$$`);
+        if (start[2].trim()) out.push(`${open}${start[2].trim()}`);
+      } else out.push(line);
+      continue;
+    }
+    const end = line.match(/^(.*?)\$\$\s*(.*)$/);
+    if (!end) {
+      if (line.trim()) out.push(line); // a blank line inside $$ breaks the block
+      continue;
+    }
+    if (end[1].trim()) out.push(end[1].replace(/\s+$/, ''));
+    out.push(`${open}$$`);
+    if (end[2].trim()) out.push(`${open}${end[2].trim()}`);
+    open = null;
+  }
+  if (open != null) out.push(`${open}$$`); // never leave the rest of the note inside math
+  return out.join('\n');
+};
+
+const cellCount = (row) => row.trim().replace(/\\\|/g, '').replace(/^\||\|$/g, '').split('|').length;
+
+/** A bare | inside math splits a table cell. In rows with too many cells, write it as \vert. */
+VP.fixTablePipes = function fixTablePipes(text) {
+  const lines = text.split('\n');
+  let cells = 0;
+  return lines.map((line, i) => {
+    if (!/^\s*\|/.test(line)) { cells = 0; return line; }
+    if (!cells) {
+      const sep = [lines[i + 1], line].find((l) => /^\s*\|[\s:|-]*-[\s:|-]*$/.test(l || ''));
+      cells = sep ? cellCount(sep) : 0;
+    }
+    if (!cells || cellCount(line) <= cells) return line;
+    const fixed = line.replace(/\$[^$\n]+\$/g, (m) => m.replace(/\\\|/g, '\\Vert ').replace(/\|/g, '\\vert ').replace(/ \$$/, '$'));
+    return cellCount(fixed) === cells ? fixed : line;
+  }).join('\n');
+};
+
+// Written out in full, so that math such as 0<p<1, x>2 is not taken for a tag.
+/**
+ * Nest lists by four spaces per level, whatever step the model used (two spaces look flat
+ * in the editor). Lines that belong to an item move along with it.
+ */
+VP.fixListIndent = function fixListIndent(text) {
+  let open = []; // indents of the items the current line is nested in, as the model wrote them
+  let fence = false;
+  return text.split('\n').map((line) => {
+    if (!line.trim()) return line;
+    const lead = line.match(/^[ \t]*/)[0];
+    const indent = lead.replace(/\t/g, '    ').length;
+    const rest = line.slice(lead.length);
+    const mark = /^(?:`{3,}|~{3,})/.test(rest);
+    if (!fence && !mark && /^(?:[-*+]|\d{1,9}[.)])\s/.test(rest)) {
+      open = open.filter((i) => i < indent).concat(indent);
+      return ' '.repeat((open.length - 1) * 4) + rest;
+    }
+    if (!fence) open = open.filter((i) => i < indent);
+    const out = open.length ? ' '.repeat(Math.max(0, (open.length - 1) * 4 + indent - open[open.length - 1])) + rest : line;
+    if (mark) fence = !fence;
+    return out;
+  }).join('\n');
+};
+
+/** Entities and characters that only make a gap. */
+const GAP = /(?:&(?:nbsp|ensp|emsp|thinsp|#160|#8194|#8195|#x2003);|[\u00a0\u2002-\u200a\u3000])+/gi;
+
+const LAYOUT_TAG = /<\/?(?:div|center|p|span|font)(?:\s+[\w-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?>/gi;
+
 /** Clean model output into Markdown that Obsidian renders. */
 VP.normalizeMarkdown = function normalizeMarkdown(text) {
-  let s = String(text || '').replace(/\r\n/g, '\n');
-  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '');
-  const fence = s.trim().match(/^```[a-zA-Z]*\n([\s\S]*?)\n```$/);
-  if (fence) s = fence[1];
-  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
-  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
-  s = s.replace(/^[ \t]*\$\$([^\n$]+)\$\$[ \t]*$/gm, (_, inner) => `$$\n${inner.trim()}\n$$`);
-  s = s.split('\n').map(VP.fixInlineMathSpaces).join('\n');
-  s = s.replace(/\n{3,}/g, '\n\n');
+  let s = VP.stripThinking(text).replace(/\r\n/g, '\n');
+  // Only a fence around the whole answer is dropped, not a transcribed code block.
+  const fence = s.trim().match(/^```(?:markdown|md|latex|tex|text)?[ \t]*\n([\s\S]*?)\n```$/i);
+  if (fence && !/^```/m.test(fence[1])) s = fence[1];
+  s = VP.outsideCode(s, (part) => {
+    let t = part;
+    t = t.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
+    t = t.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
+    // Page furniture and layout tags some models add.
+    t = t.replace(/<div[^<>]*>\s*\d+(?:\s*\/\s*\d+)?\s*<\/div>/gi, ''); // a page number
+    t = t.replace(LAYOUT_TAG, '');
+    t = t.replace(/^((?:[ \t]|&(?:nbsp|ensp|emsp);|[\u00a0\u2002\u2003\u3000])+)/gim, (lead) => lead.replace(GAP, (g) => ' '.repeat(2 * (g.match(/&\w+;|[^&\w;]/g) || []).length)));
+    t = t.replace(GAP, ' ').replace(/(\S) {2,}(?=\S)(?![^\n]*\|)/g, '$1 ');
+    t = t.replace(/^([ \t]*)(?:[•●▪◦○‣∙][ \t]*|·[ \t]+)(?=\S)/gm, '$1- '); // some models leave no space after the bullet
+    return t;
+  });
+  s = VP.fixListIndent(VP.splitDisplayMath(s));
+  s = VP.outsideCode(s, (part) => part.split('\n').map(VP.fixInlineMathSpaces).join('\n').replace(/\n{3,}/g, '\n\n'));
+  s = VP.outsideCode(s, (part) => VP.fixTablePipes(part).replace(/[*_]*\[figure(?::[^\]\n]*)?\][*_]*(?!\()/gi, VP.FIGURE_MARK));
   return s.trim();
 };
 
@@ -339,8 +571,7 @@ VP.pseudoBlock = function pseudoBlock(latex) {
  * several algorithms into several blocks and re-indent them.
  */
 VP.normalizePseudocode = function normalizePseudocode(text) {
-  let s = String(text || '').replace(/\r\n/g, '\n');
-  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  let s = VP.stripThinking(String(text || '').replace(/\r\n/g, '\n'));
   // Keep only the inside of code fences when there are any (models add prose around them).
   const fences = [...s.matchAll(/```[^\n`]*\n([\s\S]*?)\n?```/g)].map((m) => m[1]);
   if (fences.length) s = fences.join('\n');
@@ -541,15 +772,74 @@ VP.figureRetryPrompt = function figureRetryPrompt(instruction, reference, source
     + `# Problems Figure Suite reported\n\n${list}\n\nLook at the image again and output the corrected source only.`;
 };
 
+const DOUBLED_TEX = /\\\\(?=(?:text(?:bf|sc)?|mathbb|mathcal|frac|sqrt|overline|hat|tilde|vec|langle|rangle|lceil|rceil|lfloor|rfloor|infty|leq?|geq?|neq?|in|cup|cap|cdots?|ldots|land|lor|neg|to|rightarrow|leftarrow|leftrightarrow|uparrow|downarrow|nwarrow|forall|exists|alpha|beta|gamma|delta|epsilon|varepsilon|theta|lambda|mu|pi|rho|sigma|tau|phi|varphi|omega|Delta|Gamma|Sigma|Omega|Theta|lg|log|min|max)(?![A-Za-z])|\})/g;
+
+const TREE_WORD = /^(?:circle|box|tri|triangle|none|point|ellipse|thick|bold|dashed|dotted|noedge|loop|double|gray-edge|white|light|shade|gray|dark|black|red|pink|blue|lightblue|green|lightgreen|yellow|orange|tan|purple|#[0-9a-f]{3,6}|\w+=.*|\/\/.*)$/i;
+
+/** \forall x box -> "\forall x" box: the words before the first flag are the label. */
+function quoteTreeLabel(line) {
+  const m = line.match(/^(\s+)([^\s"[{].*)$/);
+  if (!m || /^[\w-]+:(?:\s|$)/.test(m[2]) || /["[]/.test(m[2].split(/\s\w+=/)[0])) return line;
+  const words = m[2].split(/\s+/);
+  let n = 1;
+  while (n < words.length && !TREE_WORD.test(words[n])) n++;
+  if (n < 2) return line;
+  return `${m[1]}"${words.slice(0, n).join(' ')}"${words.slice(n).map((w) => ` ${w}`).join('')}`;
+}
+
+/** Slips that models make again and again in Figure Suite source, where the meaning is clear. */
+function repairFigureLine(line, state) {
+  const head = line.match(/^(\w+)\b/);
+  if (head) {
+    state.block = head[1];
+    // "graph box" names the block "box"; what is meant is the node shape
+    return /^(?:graph|tree)$/.test(head[1]) ? line.replace(/^(\w+) (box|circle|ellipse|none)(?=\s|$)/, '$1 shape=$2') : line;
+  }
+  // A command with a doubled backslash; right after a word it is a line break and the command.
+  const out = line.replace(/([\w)\]])\\\\(?=\{)/g, '$1\\\\\\')
+    .replace(DOUBLED_TEX, (m, at, all) => (all[at + 2] !== '}' && /[\w)}\]]/.test(all[at - 1] || '') ? '\\\\\\' : '\\'));
+  if (state.block === 'tree') return quoteTreeLabel(out);
+  if (state.block !== 'graph') return out;
+  // An edge label has no left or right; "swap" and "bend" are for that.
+  if (/\s(?:->|<-|--|<->)\s/.test(out)) return out.replace(/(\s"[^"]*")\s+(?:left|right)(?=\s|$)/, '$1');
+  const node = out.match(/^(\s+)(\S+)(\s+\([^()]*\))(.*)$/);
+  if (!node || node[2].endsWith(':')) return out;
+  // 'a (0,1) "a" left': a side without a note would replace the label
+  let rest = node[4].replace(/\s(circle|box|ellipse|point|none|double)@(?=[\w#])/g, ' $1 ')
+    .replace(/(\s\w+=(?:"[^"]*"|[^\s"@]+))@[\w#]+/g, '$1') // notes have no colour
+    .replace(/\s(?:left|right|above|below)(?=\s|$)/g, '').replace(/\s+$/, '');
+  // A note that repeats the label: the image has a dot with its name beside it.
+  const note = rest.match(/\s(?:left|right|above|below)=("[^"]*"|\S+)/);
+  const label = (rest.match(/^\s+("[^"]*")/) || [])[1];
+  const bare = (x) => x.replace(/["_{}\s]/g, '');
+  if (note && label !== '""' && bare(note[1]) === bare(label || node[2])) {
+    rest = label ? rest.replace(label, '""') : ` ""${rest}`;
+    if (!/\s(?:point|circle|box|ellipse|none)(?=\s|$)/.test(rest)) rest = rest.replace('""', '"" point');
+  }
+  return node[1] + node[2] + node[3] + rest;
+}
+
+/** How bad a list of Figure Suite problems is: any error outweighs warnings. */
+VP.problemScore = (problems) => problems.reduce((n, e) => n + (e.warn ? 1 : 100), 0);
+
 /** Figure source out of a model answer: no reasoning, fences or prose before the first block. */
 VP.normalizeFigureSource = function normalizeFigureSource(text) {
-  let s = String(text || '').replace(/\r\n?/g, '\n').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  let s = VP.stripThinking(String(text || '').replace(/\r\n?/g, '\n'));
   const fence = s.match(/```[^\n`]*\n([\s\S]*?)\n?```/);
   if (fence) s = fence[1];
   const lines = s.split('\n');
   const first = lines.findIndex((l) => FIGURE_BLOCK.test(l));
   if (first < 0) return '';
-  return lines.slice(first).map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const state = { block: '' };
+  const out = [];
+  for (const l of lines.slice(first)) {
+    // "index: none" would label the first cell "none"; the switch belongs on the header
+    if (/^\s+index\s*[:=]\s*none\s*$/.test(l)) {
+      const k = out.map((x) => /^array\b/.test(x)).lastIndexOf(true);
+      if (k >= 0 && !/\sindex=/.test(out[k])) out[k] += ' index=none';
+    } else out.push(repairFigureLine(l.replace(/\s+$/, ''), state));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 };
 
 /* ------------------------------------------------------------------ */
@@ -603,25 +893,39 @@ VP.joinPath = function joinPath(folder, link) {
 /* ------------------------------------------------------------------ */
 
 const KIND_WORDS = {
-  markdown: ['text', 'text: slides, a page of a book or paper, notes, formulas, tables, program code, or a mix of text with small pictures'],
-  pseudocode: ['pseudocode', 'pseudocode: an algorithm written as pseudocode (CLRS style, LaTeX algorithmic, numbered steps with if/while/for). Real program code in a language like Python or C is text, not pseudocode'],
-  figure: ['figure', 'figure: a diagram that is the whole point of the image, such as an array with pointers, a tree, a graph, an automaton, a linked list, a stack or queue, a DP table grid, a Venn diagram, a timeline or a function plot'],
+  markdown: 'text',
+  pseudocode: 'pseudocode',
+  figure: 'figure',
+  picture: 'picture',
 };
 
-/** kinds: the modes on offer, e.g. ['markdown', 'pseudocode', 'figure']. */
+const KIND_HINTS = {
+  markdown: 'mostly words, formulas, program code, derivations, proofs or tables (truth tables and Karnaugh maps too), including slides that have sentences or formulas next to a drawing',
+  pseudocode: 'an algorithm written as pseudocode (CLRS style, LaTeX algorithmic, numbered steps with if/while/for). Real program code in a language like Python or C is text',
+  figure: 'a diagram made only of simple abstract parts: circles or boxes with short labels joined by lines or arrows (tree, graph, automaton, state diagram, flowchart, neural network, linked list, Hasse diagram, mapping between sets), rows of cells (array, stack, queue, heap), a Venn diagram, a timeline, or a plain function plot',
+  picture: 'any other drawing: logic gates, flip-flops, registers, circuits and timing waveforms, physics, geometry, optics, biology or chemistry illustrations, field lines, vectors, 3-D objects, maps, photos, icons, book covers, scatter plots and data charts',
+};
+
+/** kinds: the modes on offer, e.g. ['markdown', 'pseudocode', 'figure', 'picture']. */
 VP.detectPrompt = function detectPrompt(kinds) {
-  const list = kinds.map((k) => `- ${KIND_WORDS[k][1]}`).join('\n');
-  return 'What does this image mainly show? Answer with exactly one word from this list:\n'
-    + `${list}\n`
-    + 'If it mixes kinds, answer text, unless one algorithm or one diagram takes up nearly all of the image (a title or caption may come with it).';
+  const hint = (k) => (k === 'picture' && !kinds.includes('figure')
+    ? 'a drawing, diagram, chart or photo with no more than a few labels'
+    : KIND_HINTS[k]);
+  return [
+    'What kind of image is this? Answer with exactly one word from this list:',
+    ...kinds.map((k) => `- ${KIND_WORDS[k]}: ${hint(k)}`),
+    'If full sentences, formulas or tables carry most of the content, answer text even when there is a drawing beside them.',
+    ...(kinds.includes('figure') && kinds.includes('picture')
+      ? ['If any part of a drawing is a gate, a circuit element, a physical object or a shaded 3-D shape, it is a picture, not a figure.'] : []),
+  ].join('\n');
 };
 
 /** The mode named in a detection answer; markdown when none of the offered words appears. */
 VP.parseKind = function parseKind(answer, kinds) {
-  const s = String(answer || '').replace(/<think>[\s\S]*?<\/think>/gi, '').toLowerCase();
+  const s = VP.stripThinking(answer).toLowerCase();
   let best = null;
   for (const k of kinds) {
-    const i = s.search(new RegExp(`\\b${KIND_WORDS[k][0]}\\b`));
+    const i = s.search(new RegExp(`\\b${KIND_WORDS[k]}\\b`));
     if (i >= 0 && (!best || i < best.i)) best = { k, i };
   }
   return best ? best.k : 'markdown';
@@ -905,8 +1209,8 @@ async function prepareImage(blob, maxSide) {
   return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
 }
 
-/** Read the first image on the clipboard, prepared for sending; null when there is none. */
-async function readClipboardImage(maxSide) {
+/** The first image on the clipboard as a Blob; null when there is none. */
+async function readClipboardImage() {
   let blob = null;
   let items = null;
   try {
@@ -927,7 +1231,7 @@ async function readClipboardImage(maxSide) {
       if (type) { blob = await item.getType(type); break; }
     }
   }
-  return blob ? prepareImage(blob, maxSide) : null;
+  return blob;
 }
 
 /** The clipboard's HTML and plain text (either may be empty), or null when it holds neither. */
@@ -966,7 +1270,7 @@ function cursorInCode(editor) {
 
 const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
 
-const KIND_LABEL = { markdown: 'text', pseudocode: 'pseudocode', figure: 'a figure' };
+const KIND_LABEL = { markdown: 'text', pseudocode: 'pseudocode', figure: 'a figure', picture: 'a picture' };
 
 /** The image embed at the editor's cursor: { embed, line, text } or null. */
 function embedAtCursor(editor) {
@@ -978,6 +1282,8 @@ function embedAtCursor(editor) {
 
 class VisionPastePlugin extends Plugin {
   async onload() {
+    this.plainTargets = new Set();
+    this.backupFirstUntil = 0;
     await this.loadSettings();
 
     this.addCommand({
@@ -1092,11 +1398,11 @@ class VisionPastePlugin extends Plugin {
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, VP.DEFAULT_SETTINGS, await this.loadData());
+    this.settings = VP.readSettings(await this.loadData());
   }
 
   async saveSettings() {
-    await this.saveData(this.settings);
+    await this.saveData(VP.storedSettings(this.settings));
   }
 
   /**
@@ -1171,12 +1477,28 @@ class VisionPastePlugin extends Plugin {
     return api;
   }
 
-  /** The modes "detect type" may choose: pseudocode and figures only when their plugin is there to show them. */
+  /**
+   * The kinds "detect type" may choose: pseudocode and figures only when their plugin is there
+   * to show them; "picture" is a drawing or photo that is better kept as an image.
+   */
   detectableKinds() {
     const kinds = ['markdown'];
     if (this.pluginEnabled('pseudocode-suite')) kinds.push('pseudocode');
     if (this.figureSuite()) kinds.push('figure');
+    kinds.push('picture');
     return kinds;
+  }
+
+  /** Save a pasted image where Obsidian puts attachments; resolves to the embed link. */
+  async saveImage(blob, sourcePath) {
+    const { fileManager, vault } = this.app;
+    const ext = Object.keys(MIME).find((k) => MIME[k] === blob.type) || 'png';
+    const d = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+    const path = await fileManager.getAvailablePathForAttachment(`Pasted image ${stamp}.${ext}`, sourcePath);
+    const file = await vault.createBinary(path, await blob.arrayBuffer());
+    return fileManager.generateMarkdownLink(file, sourcePath).replace(/^(?!!)/, '!');
   }
 
   /** Find a linked image in the vault: by Obsidian's link resolution, then as a path relative to the note. */
@@ -1213,57 +1535,86 @@ class VisionPastePlugin extends Plugin {
     return prepareImage(new Blob([data], { type: MIME[file.extension.toLowerCase()] || 'image/png' }), maxSide);
   }
 
-  /** Send one image and prompt to the configured API; resolves to the answer text. */
+  /**
+   * Send one image and prompt to the configured API; resolves to { text, truncated }.
+   * opts: see VP.buildRequest and VP.ask.
+   */
   async askModel(image, prompt, opts) {
     const s = this.settings;
-    const request = VP.buildRequest(s, image, prompt, opts);
-    let res;
-    try {
-      res = await requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false });
-    } catch (err) {
-      throw new Error(`Could not reach ${request.url}. Is the server running and the base URL right?`);
-    }
-    let json = null;
-    try { json = res.json; } catch (e) { json = null; }
-    if (res.status < 200 || res.status >= 300) throw new Error(VP.describeError(res.status, json, res.text));
-    return VP.parseResponse(s.format, json);
+    const send = (request, seconds) => new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), seconds * 1000);
+      requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false }).then((res) => {
+        let json = null;
+        try { json = res.json; } catch (e) { json = null; }
+        resolve({ status: res.status, json, text: res.text });
+      }, reject).finally(() => window.clearTimeout(timer));
+    });
+    const wait = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
+    // A model that rejected the thinking switch once is not offered it again.
+    const ask = async (model, once) => {
+      const target = [s.format, s.baseUrl, model].join('\n');
+      const answer = await VP.ask(send, wait, Object.assign({}, s, { model }), image, prompt,
+        Object.assign({ plain: this.plainTargets.has(target), once }, opts));
+      if (answer.plain) this.plainTargets.add(target);
+      return answer;
+    };
+    const main = String(s.model).trim();
+    const backup = String(s.backupModel || '').trim();
+    if (!backup || backup === main) return ask(main, false);
+    // Once the backup had to step in, it goes first for a while: the next request would likely wait as well.
+    const order = Date.now() < this.backupFirstUntil ? [backup, main] : [main, backup];
+    const answer = await VP.firstAnswer(...order.map((model) => async () => ({ model, ...(await ask(model, true)) })),
+      wait, (opts && opts.slow) || VP.SLOW.text);
+    if (answer.model !== order[0]) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
+    return answer;
   }
 
-  /** Ask which kind of image this is; skips the request when only one kind is on offer. */
+  /** Ask which kind of image this is. */
   async detectKind(image) {
     const kinds = this.detectableKinds();
-    if (kinds.length === 1) return kinds[0];
-    return VP.parseKind(await this.askModel(image, VP.detectPrompt(kinds)), kinds);
+    return VP.parseKind((await this.askModel(image, VP.detectPrompt(kinds), { think: false, slow: VP.SLOW.detect })).text, kinds);
   }
 
-  /** Figure Suite source for an image: one retry with Figure Suite's error messages, one without thinking if thinking yields nothing. */
+  /** Figure Suite source for an image, sent back once with what Figure Suite finds wrong in it. */
   async figureSource(api, image, progress) {
     const instruction = this.settings.figurePrompt || VP.FIGURE_PROMPT;
     const reference = api.syntaxReference('en');
-    const think = { think: !!this.settings.figureThinking };
-    let source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
-    if (!source && think.think) {
-      // Some models think until they run out of tokens; ask once more without thinking.
+    let think = !!this.settings.figureThinking;
+    const ask = async (prompt) => VP.normalizeFigureSource((await this.askModel(image, prompt,
+      { think, seconds: think ? VP.TIMEOUT.think : VP.TIMEOUT.figure, slow: think ? VP.SLOW.think : VP.SLOW.figure })).text);
+    const started = Date.now();
+    let source = '';
+    try {
+      source = await ask(VP.figurePrompt(instruction, reference));
+    } catch (err) {
+      if (!think) throw err;
+    }
+    if (!source && think) {
+      // Some models think until they run out of time or tokens; ask once more without thinking.
       progress.setMessage('Redrawing the figure (without thinking)…');
-      think.think = false;
-      source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
+      think = false;
+      source = await ask(VP.figurePrompt(instruction, reference));
     }
     if (!source) throw new Error('The model did not return figure source.');
-    let errors = (await api.check(source)).filter((e) => !e.warn);
-    if (errors.length) {
+    let problems = await api.check(source);
+    // Errors are always worth a second request, warnings only when the model is quick.
+    if (problems.some((e) => !e.warn) || (problems.length && Date.now() - started < 30000)) {
       progress.setMessage('Fixing the figure source…');
-      const retry = VP.normalizeFigureSource(await this.askModel(image, VP.figureRetryPrompt(instruction, reference, source, errors), think));
-      if (retry) {
-        const retryErrors = (await api.check(retry)).filter((e) => !e.warn);
-        if (retryErrors.length <= errors.length) { source = retry; errors = retryErrors; }
+      try {
+        const retry = await ask(VP.figureRetryPrompt(instruction, reference, source, problems));
+        const left = retry ? await api.check(retry) : null;
+        if (left && VP.problemScore(left) < VP.problemScore(problems)) { source = retry; problems = left; }
+      } catch (err) {
+        console.warn('[vision-paste] keeping the first figure source:', err);
       }
     }
-    return { source, errors };
+    return { source, errors: problems.filter((e) => !e.warn) };
   }
 
   /**
    * Turn an image into note content.
    * mode: 'auto' (ask the model what it shows), 'markdown', 'pseudocode' or 'figure'.
+   * In auto mode a picture from the clipboard is saved and embedded as it is, also when redrawing it fails.
    * fromEmbed: use the image embed at the cursor instead of the clipboard. The result goes
    * below it, or replaces it when "embedAction" is "replace".
    * Text results go where a placeholder was put, so the user can keep writing meanwhile;
@@ -1281,7 +1632,9 @@ class VisionPastePlugin extends Plugin {
       if (!api) return;
     }
 
+    const sourcePath = ctx && ctx.file ? ctx.file.path : '';
     let image;
+    let blob = null;
     let at = null;
     try {
       if (fromEmbed) {
@@ -1290,13 +1643,14 @@ class VisionPastePlugin extends Plugin {
           new Notice('Put the cursor on an image in the note, such as ![[screenshot.png]].');
           return;
         }
-        image = await this.loadEmbedImage(at.embed, ctx && ctx.file ? ctx.file.path : '');
+        image = await this.loadEmbedImage(at.embed, sourcePath);
       } else {
-        image = await readClipboardImage(Number(s.maxSide) || 0);
-        if (!image) {
+        blob = await readClipboardImage();
+        if (!blob) {
           new Notice('There is no image on the clipboard.');
           return;
         }
+        image = await prepareImage(blob, Number(s.maxSide) || 0);
       }
     } catch (err) {
       new Notice(`Vision Paste: ${err.message || err}`, 8000);
@@ -1350,6 +1704,12 @@ class VisionPastePlugin extends Plugin {
       return true;
     };
 
+    // Keep a pasted picture as an image: saved like a normal paste, embedded at the placeholder.
+    const putPicture = async () => {
+      const link = await this.saveImage(blob, sourcePath);
+      if (!putText(link)) await writeClipboardText(link);
+    };
+
     const started = Date.now();
     const secs = () => ((Date.now() - started) / 1000).toFixed(1);
     let progress = null;
@@ -1360,9 +1720,31 @@ class VisionPastePlugin extends Plugin {
         if (kind === 'figure') api = this.figureSuite();
       }
 
+      if (kind === 'picture') {
+        if (at) {
+          removeTag();
+          new Notice('This is a drawing or photo that text cannot replace; the image stays as it is.', 5000);
+        } else {
+          await putPicture();
+          new Notice(`Kept as ${KIND_LABEL.picture}: nothing in it to turn into text.`, 4000);
+        }
+        return;
+      }
+
       if (kind === 'figure') {
         progress = new Notice(mode === 'auto' ? 'This looks like a figure; redrawing it…' : 'Redrawing the figure…', 0);
-        const { source, errors } = await this.figureSource(api, image, progress);
+        let result;
+        try {
+          result = await this.figureSource(api, image, progress);
+        } catch (err) {
+          // The user did not ask for a figure here, so a pasted image must not get lost over it.
+          if (mode !== 'auto' || !blob) throw err;
+          progress.hide();
+          await putPicture();
+          new Notice(`Redrawing it as a figure failed, so the image was pasted as it is. ${err.message || err}`, 8000);
+          return;
+        }
+        const { source, errors } = result;
         progress.hide();
         // Hand the spot over to Figure Suite: its Insert replaces the selection.
         const loc = removeTag();
@@ -1382,9 +1764,10 @@ class VisionPastePlugin extends Plugin {
       }
 
       const pseudo = kind === 'pseudocode';
-      const answer = await this.askModel(image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt);
-      const markdown = pseudo ? VP.normalizePseudocode(answer) : VP.normalizeMarkdown(answer);
-      if (!markdown) throw new Error(pseudo && answer.trim() ? 'The model did not return pseudocode.' : 'The model returned no text.');
+      const answer = await this.askModel(image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt, { think: false });
+      const markdown = pseudo ? VP.normalizePseudocode(answer.text) : VP.normalizeMarkdown(answer.text);
+      if (!markdown) throw new Error(pseudo ? 'The model did not return pseudocode.' : 'The model returned no text.');
+      if (answer.truncated) new Notice('The answer stopped at the model\'s length limit, so the end is missing. Try a smaller part of the image.', 10000);
       if (!putText(markdown)) {
         await writeClipboardText(markdown);
         new Notice('The placeholder was removed, so the result was copied to the clipboard.');
@@ -1421,7 +1804,8 @@ class VisionPasteSettingTab extends PluginSettingTab {
       text: 'Copy a screenshot, then run one of the "Paste clipboard image …" commands (bind hotkeys in Settings → Hotkeys) '
         + 'or use the editor\'s right-click menu; for an image already in a note, put the cursor on it and run "Transcribe image at cursor …". '
         + 'The image is sent to the vision model set up below. '
-        + 'Pseudocode needs the Pseudocode Suite plugin and figures need the Figure Suite plugin; "detect type" only picks them when they are enabled.',
+        + 'Pseudocode needs the Pseudocode Suite plugin and figures need the Figure Suite plugin; "detect type" only picks them when they are enabled. '
+        + 'It pastes photos and drawings it cannot turn into text as ordinary images.',
       cls: 'setting-item-description',
     });
 
@@ -1492,6 +1876,12 @@ class VisionPasteSettingTab extends PluginSettingTab {
       .addText((t) => t.setValue(s.model).onChange(async (v) => { s.model = v; await save(); }));
 
     new Setting(containerEl)
+      .setName('Backup model')
+      .setDesc('Optional, at the same base URL. Asked as well when the model above fails or is slow to answer (6 seconds for detecting the type, '
+        + '12 for text, 20 for figures); whichever answers first is used. Slow answers are then paid for twice.')
+      .addText((t) => t.setValue(s.backupModel).onChange(async (v) => { s.backupModel = v; await save(); }));
+
+    new Setting(containerEl)
       .setName('Maximum image size')
       .setDesc('Longer side in pixels. Larger screenshots are scaled down before sending; 0 sends them as they are.')
       .addText((t) => t.setValue(String(s.maxSide)).onChange(async (v) => {
@@ -1502,7 +1892,7 @@ class VisionPasteSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Prompt')
-      .setDesc('What the model is asked to do with the image.')
+      .setDesc('What the model is asked to do with the image. A drawing next to the text is left out and marked [figure].')
       .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
         s.prompt = VP.DEFAULT_PROMPT;
         await save();
@@ -1570,8 +1960,8 @@ class VisionPasteSettingTab extends PluginSettingTab {
       }));
     new Setting(containerEl)
       .setName('Let the model think first')
-      .setDesc('Figures come out far more accurate (edge directions, labels, layout) when the model reasons before answering. '
-        + 'Sent as Anthropic "thinking" or Gemini "thinkingConfig"; OpenAI-compatible APIs decide this through the model you choose.')
+      .setDesc('Can help with dense graphs, but takes much longer, and some models think until they run out of time. '
+        + 'If that happens, the figure is asked for once more without thinking. Sent as Anthropic "thinking" or Gemini "thinkingConfig"; OpenAI-compatible APIs decide this through the model you choose.')
       .addToggle((t) => t.setValue(s.figureThinking).onChange(async (v) => { s.figureThinking = v; await save(); }));
 
     const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });

@@ -190,5 +190,95 @@ eq(VP.DEFAULT_SETTINGS.embedAction, 'below', 'embed default keeps the image');
 eq([VP.fitAsBlock('A\nB', '# W1\n', '\nnext'), VP.fitAsBlock('A', 'x ', ' y'), VP.fitAsBlock('A', '', ''), VP.fitAsBlock('A', 'p\n\n', '\n\nq')],
   ['\nA\nB\n', '\n\nA\n\n', 'A', 'A'], 'fit as block');
 
-console.log(`${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+
+// ---- the "picture" kind
+const four = ['markdown', 'pseudocode', 'figure', 'picture'];
+eq([VP.parseKind('picture', four), VP.parseKind('Picture.', ['markdown', 'picture']), VP.parseKind('picture', all)], ['picture', 'picture', 'markdown'], 'picture kind');
+eq([VP.detectPrompt(four).includes('a picture, not a figure'), VP.detectPrompt(['markdown', 'picture']).includes('not a figure')], [true, false], 'picture rule only next to figure');
+
+// ---- requests: switching reasoning off
+const bodyOf = (format, opts) => JSON.parse(VP.buildRequest({ ...VP.DEFAULT_SETTINGS, format, baseUrl: 'u', model: 'm' }, img, 'p', opts).body);
+eq([bodyOf('anthropic', { think: false }).thinking.type, bodyOf('openai', { think: false }).thinking.type, bodyOf('gemini', { think: false }).generationConfig.thinkingConfig.thinkingBudget], ['disabled', 'disabled', 0], 'direct request switches');
+eq(['anthropic', 'openai', 'gemini'].map((f) => JSON.stringify(bodyOf(f, { think: false, plain: true })).match(/thinking/g)), [null, null, null], 'plain leaves the switches out');
+eq(['anthropic', 'openai', 'gemini'].map((f) => JSON.stringify(bodyOf(f, { think: false, plain: true })).includes(VP.DIRECT_HINT)), [true, true, true], 'plain keeps the hint');
+eq([VP.isTruncated('anthropic', { stop_reason: 'max_tokens' }), VP.isTruncated('openai', { choices: [{ finish_reason: 'length' }] }), VP.isTruncated('gemini', { candidates: [{ finishReason: 'MAX_TOKENS' }] }), VP.isTruncated('openai', { choices: [{ finish_reason: 'stop' }] }), VP.isTruncated('openai', null)], [true, true, true, false, false], 'truncation');
+
+// ---- settings
+const oldDefault = { prompt: 'mine', figurePrompt: '', model: 'x' };
+eq([VP.readSettings(oldDefault).prompt, VP.readSettings(oldDefault).figurePrompt === VP.FIGURE_PROMPT, VP.readSettings(null).prompt === VP.DEFAULT_PROMPT], ['mine', true, true], 'own prompts kept, empty ones filled');
+eq(Object.keys(VP.storedSettings(VP.readSettings({ prompt: 'mine' }))).filter((k) => /prompt/i.test(k)), ['prompt'], 'default prompts are not stored');
+try {
+  const was = { exports: {} };
+  new Function('module', `${require('child_process').execSync('git show 1.4.0:src/core.js', { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'ignore'] })}\nmodule.exports = VP;`)(was);
+  const s = VP.readSettings(was.exports.DEFAULT_SETTINGS);
+  eq([s.prompt === VP.DEFAULT_PROMPT, s.pseudoPrompt === VP.PSEUDOCODE_PROMPT, s.figurePrompt === VP.FIGURE_PROMPT], [true, true, true], 'defaults stored by 1.4.0 are upgraded');
+} catch (e) { console.log('(tag 1.4.0 not available, upgrade test skipped)'); }
+
+// ---- transcription cleanup
+eq(N('• one\n• two'), '- one\n- two', 'bullets');
+eq(N('text\n\n[figure]\n\nmore [figure] end').split(VP.FIGURE_MARK).length, 3, 'figure marks');
+eq(N('| a | b |\n|---|---|\n| $|x|$ | 1 |').split('\n')[2], '| $\\vert x\\vert$ | 1 |', 'pipes in table math');
+eq(N('We have $$\na=b\n$$').includes('\n$$'), true, 'display math closes on its own line');
+eq(N('$0<p<1$ and $x>2$'), '$0<p<1$ and $x>2$', 'comparisons are not tags');
+
+eq(N('• Zero Extension\n  • 01110101 filled\n    • 0000000001110101&emsp;&emsp;&emsp;&emsp;{{8{a7}}a71110101}\n• Sign'), '- Zero Extension\n    - 01110101 filled\n        - 0000000001110101 {{8{a7}}a71110101}\n- Sign', 'two-space nesting and gap entities');
+eq(N('•Zero\n    •01110101 filled'), '- Zero\n    - 01110101 filled', 'bullets without a space');
+eq(N('1. a\n   - b\n     more\n2. c\n\ntext\n    - d'), '1. a\n    - b\n      more\n2. c\n\ntext\n- d', 'numbered parents, continuation lines');
+eq(N('- a\n    - b\n        - c\n    - d'), '- a\n    - b\n        - c\n    - d', 'four-space nesting stays');
+eq(N('- a\n\n  ```c\n  - x;\n    y&nbsp;z\n  ```\n- b'), '- a\n\n  ```c\n  - x;\n    y&nbsp;z\n  ```\n- b', 'code inside a list stays');
+eq(N('- a\n  - b\n\n    $$\n    x=1\n    $$'), '- a\n    - b\n\n      $$\n      x=1\n      $$', 'math moves with its item');
+
+// ---- figure source repairs
+eq(G('graph box\n  i (0,3) "a"'), 'graph shape=box\n  i (0,3) "a"', 'shape written as name');
+eq(G('tree\n  S\n    "\\\\text{she}"'), 'tree\n  S\n    "\\text{she}"', 'doubled backslash');
+eq(G('graph\n  r (0,0) "Rain\\\\{\\\\text{none}\\\\}" box'), 'graph\n  r (0,0) "Rain\\\\\\{\\text{none}\\}" box', 'line break before a brace');
+eq(G('graph\n  r (0,0) "\\alpha = 3 \\\\ \\beta = 2" box'), 'graph\n  r (0,0) "\\alpha = 3 \\\\ \\beta = 2" box', 'real line break untouched');
+eq(G('tree\n  \\forall x\n    \\langle 1,2 \\rangle box edge=\\le thick\n    1:2 edge=>\n    [G M P]\n  level: 0 c n'), 'tree\n  "\\forall x"\n    "\\langle 1,2 \\rangle" box edge=\\le thick\n    1:2 edge=>\n    [G M P]\n  level: 0 c n', 'tree labels quoted');
+eq(G('graph\n  v1 (0,2) above=v_1\n  a (1,2) "a" left\n  s (0,0) "0" gray below=s\n  t (1,0) "t" circle@tan\n  y (2,0) "y" below="\\text{free}"@blue'),
+  'graph\n  v1 (0,2) "" point above=v_1\n  a (1,2) "a"\n  s (0,0) "0" gray below=s\n  t (1,0) "t" circle tan\n  y (2,0) "y" below="\\text{free}"', 'node lines');
+eq(G('graph\n  r -- m "p" left\n  a -> c above'), 'graph\n  r -- m "p"\n  a -> c above', 'edge label side');
+eq(G('array A\n  1 2\n  index: none'), 'array A index=none\n  1 2', 'index switch moved to the header');
+eq(VP.problemScore([{ warn: true }, { warn: true }]) < VP.problemScore([{ msg: 'x' }]), true, 'errors outweigh warnings');
+
+// ---- asking: what goes wrong and what is done about it
+(async () => {
+  const ok = (text, extra) => ({ status: 200, json: { content: [{ type: 'text', text }], ...extra } });
+  const st = { ...VP.DEFAULT_SETTINGS, format: 'anthropic', baseUrl: 'http://x', model: 'm' };
+  const run = async (answers, opts) => {
+    const sent = [];
+    const send = async (request, seconds) => { sent.push({ body: JSON.parse(request.body), seconds }); const a = answers[sent.length - 1]; if (a instanceof Error || (a && a.timeout)) throw a; return a; };
+    let out; try { out = await VP.ask(send, async () => {}, st, img, 'p', opts); } catch (e) { out = e.message; }
+    return { out, n: sent.length, sent };
+  };
+  let r = await run([{ status: 400, json: { error: { message: 'thinking: unknown' } } }, ok('hi')], { think: false });
+  eq([r.out, r.n, 'thinking' in r.sent[1].body], [{ text: 'hi', truncated: false, plain: true }, 2, false], 'switch rejected: asked without it');
+  r = await run([{ status: 400, json: { error: 'no images' } }, { status: 400, json: { error: 'no images' } }], { think: false });
+  eq([r.n, /no images/.test(r.out)], [2, true], 'a real 400 is reported');
+  r = await run([{ status: 502, json: null, text: 'bad gateway' }, ok('hi')], { think: false });
+  eq([r.out.text, r.n], ['hi', 2], 'server error retried');
+  r = await run([ok(''), ok('<think>x</think>')], { think: false });
+  eq([r.out, r.n], ['The model returned no text.', 2], 'empty twice');
+  r = await run([{ status: 401, json: {} }], { think: false });
+  eq([r.n, /API key/.test(r.out)], [1, true], 'a rejected key is not retried');
+  r = await run([{ timeout: true }], { think: false, seconds: 7 });
+  eq([r.n, r.sent[0].seconds, r.out], [1, 7, 'The model did not answer within 7 seconds.'], 'timeout is not repeated');
+  r = await run([new Error('ECONNREFUSED'), new Error('ECONNREFUSED')], { think: false });
+  eq([r.n, /Could not reach/.test(r.out)], [2, true], 'unreachable server');
+  r = await run([ok('half', { stop_reason: 'max_tokens' })], { think: false });
+  eq(r.out.truncated, true, 'truncation reported');
+
+  // the backup model
+  const later = (ms, v) => () => new Promise((res, rej) => setTimeout(() => (v instanceof Error ? rej(v) : res(v)), ms));
+  const pause = (ms) => new Promise((res) => setTimeout(res, ms));
+  let asked = 0;
+  const counted = (fn) => () => { asked++; return fn(); };
+  eq([await VP.firstAnswer(later(5, 'main'), counted(later(1, 'backup')), pause, 0.04), (await pause(60), asked)], ['main', 0], 'a quick main model needs no backup');
+  eq(await VP.firstAnswer(later(200, 'main'), later(5, 'backup'), pause, 0.01), 'backup', 'slow main model');
+  eq(await VP.firstAnswer(later(40, 'main'), later(200, 'backup'), pause, 0.01), 'main', 'the main model may still win');
+  eq(await VP.firstAnswer(later(1, new Error('down')), later(5, 'backup'), pause, 9), 'backup', 'failed main model: backup at once');
+  eq(await VP.firstAnswer(later(1, new Error('main down')), later(1, new Error('backup down')), pause, 9).catch((e) => e.message), 'main down', 'both fail');
+  eq(await VP.firstAnswer(later(30, new Error('main down')), later(1, new Error('backup down')), pause, 0.005).catch((e) => e.message), 'main down', 'backup fails first');
+
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

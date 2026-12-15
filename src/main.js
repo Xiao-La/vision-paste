@@ -48,8 +48,8 @@ async function prepareImage(blob, maxSide) {
   return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
 }
 
-/** Read the first image on the clipboard, prepared for sending; null when there is none. */
-async function readClipboardImage(maxSide) {
+/** The first image on the clipboard as a Blob; null when there is none. */
+async function readClipboardImage() {
   let blob = null;
   let items = null;
   try {
@@ -70,7 +70,7 @@ async function readClipboardImage(maxSide) {
       if (type) { blob = await item.getType(type); break; }
     }
   }
-  return blob ? prepareImage(blob, maxSide) : null;
+  return blob;
 }
 
 /** The clipboard's HTML and plain text (either may be empty), or null when it holds neither. */
@@ -109,7 +109,7 @@ function cursorInCode(editor) {
 
 const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
 
-const KIND_LABEL = { markdown: 'text', pseudocode: 'pseudocode', figure: 'a figure' };
+const KIND_LABEL = { markdown: 'text', pseudocode: 'pseudocode', figure: 'a figure', picture: 'a picture' };
 
 /** The image embed at the editor's cursor: { embed, line, text } or null. */
 function embedAtCursor(editor) {
@@ -121,6 +121,8 @@ function embedAtCursor(editor) {
 
 class VisionPastePlugin extends Plugin {
   async onload() {
+    this.plainTargets = new Set();
+    this.backupFirstUntil = 0;
     await this.loadSettings();
 
     this.addCommand({
@@ -235,11 +237,11 @@ class VisionPastePlugin extends Plugin {
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, VP.DEFAULT_SETTINGS, await this.loadData());
+    this.settings = VP.readSettings(await this.loadData());
   }
 
   async saveSettings() {
-    await this.saveData(this.settings);
+    await this.saveData(VP.storedSettings(this.settings));
   }
 
   /**
@@ -314,12 +316,28 @@ class VisionPastePlugin extends Plugin {
     return api;
   }
 
-  /** The modes "detect type" may choose: pseudocode and figures only when their plugin is there to show them. */
+  /**
+   * The kinds "detect type" may choose: pseudocode and figures only when their plugin is there
+   * to show them; "picture" is a drawing or photo that is better kept as an image.
+   */
   detectableKinds() {
     const kinds = ['markdown'];
     if (this.pluginEnabled('pseudocode-suite')) kinds.push('pseudocode');
     if (this.figureSuite()) kinds.push('figure');
+    kinds.push('picture');
     return kinds;
+  }
+
+  /** Save a pasted image where Obsidian puts attachments; resolves to the embed link. */
+  async saveImage(blob, sourcePath) {
+    const { fileManager, vault } = this.app;
+    const ext = Object.keys(MIME).find((k) => MIME[k] === blob.type) || 'png';
+    const d = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+    const path = await fileManager.getAvailablePathForAttachment(`Pasted image ${stamp}.${ext}`, sourcePath);
+    const file = await vault.createBinary(path, await blob.arrayBuffer());
+    return fileManager.generateMarkdownLink(file, sourcePath).replace(/^(?!!)/, '!');
   }
 
   /** Find a linked image in the vault: by Obsidian's link resolution, then as a path relative to the note. */
@@ -356,57 +374,86 @@ class VisionPastePlugin extends Plugin {
     return prepareImage(new Blob([data], { type: MIME[file.extension.toLowerCase()] || 'image/png' }), maxSide);
   }
 
-  /** Send one image and prompt to the configured API; resolves to the answer text. */
+  /**
+   * Send one image and prompt to the configured API; resolves to { text, truncated }.
+   * opts: see VP.buildRequest and VP.ask.
+   */
   async askModel(image, prompt, opts) {
     const s = this.settings;
-    const request = VP.buildRequest(s, image, prompt, opts);
-    let res;
-    try {
-      res = await requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false });
-    } catch (err) {
-      throw new Error(`Could not reach ${request.url}. Is the server running and the base URL right?`);
-    }
-    let json = null;
-    try { json = res.json; } catch (e) { json = null; }
-    if (res.status < 200 || res.status >= 300) throw new Error(VP.describeError(res.status, json, res.text));
-    return VP.parseResponse(s.format, json);
+    const send = (request, seconds) => new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), seconds * 1000);
+      requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false }).then((res) => {
+        let json = null;
+        try { json = res.json; } catch (e) { json = null; }
+        resolve({ status: res.status, json, text: res.text });
+      }, reject).finally(() => window.clearTimeout(timer));
+    });
+    const wait = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
+    // A model that rejected the thinking switch once is not offered it again.
+    const ask = async (model, once) => {
+      const target = [s.format, s.baseUrl, model].join('\n');
+      const answer = await VP.ask(send, wait, Object.assign({}, s, { model }), image, prompt,
+        Object.assign({ plain: this.plainTargets.has(target), once }, opts));
+      if (answer.plain) this.plainTargets.add(target);
+      return answer;
+    };
+    const main = String(s.model).trim();
+    const backup = String(s.backupModel || '').trim();
+    if (!backup || backup === main) return ask(main, false);
+    // Once the backup had to step in, it goes first for a while: the next request would likely wait as well.
+    const order = Date.now() < this.backupFirstUntil ? [backup, main] : [main, backup];
+    const answer = await VP.firstAnswer(...order.map((model) => async () => ({ model, ...(await ask(model, true)) })),
+      wait, (opts && opts.slow) || VP.SLOW.text);
+    if (answer.model !== order[0]) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
+    return answer;
   }
 
-  /** Ask which kind of image this is; skips the request when only one kind is on offer. */
+  /** Ask which kind of image this is. */
   async detectKind(image) {
     const kinds = this.detectableKinds();
-    if (kinds.length === 1) return kinds[0];
-    return VP.parseKind(await this.askModel(image, VP.detectPrompt(kinds)), kinds);
+    return VP.parseKind((await this.askModel(image, VP.detectPrompt(kinds), { think: false, slow: VP.SLOW.detect })).text, kinds);
   }
 
-  /** Figure Suite source for an image: one retry with Figure Suite's error messages, one without thinking if thinking yields nothing. */
+  /** Figure Suite source for an image, sent back once with what Figure Suite finds wrong in it. */
   async figureSource(api, image, progress) {
     const instruction = this.settings.figurePrompt || VP.FIGURE_PROMPT;
     const reference = api.syntaxReference('en');
-    const think = { think: !!this.settings.figureThinking };
-    let source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
-    if (!source && think.think) {
-      // Some models think until they run out of tokens; ask once more without thinking.
+    let think = !!this.settings.figureThinking;
+    const ask = async (prompt) => VP.normalizeFigureSource((await this.askModel(image, prompt,
+      { think, seconds: think ? VP.TIMEOUT.think : VP.TIMEOUT.figure, slow: think ? VP.SLOW.think : VP.SLOW.figure })).text);
+    const started = Date.now();
+    let source = '';
+    try {
+      source = await ask(VP.figurePrompt(instruction, reference));
+    } catch (err) {
+      if (!think) throw err;
+    }
+    if (!source && think) {
+      // Some models think until they run out of time or tokens; ask once more without thinking.
       progress.setMessage('Redrawing the figure (without thinking)…');
-      think.think = false;
-      source = VP.normalizeFigureSource(await this.askModel(image, VP.figurePrompt(instruction, reference), think));
+      think = false;
+      source = await ask(VP.figurePrompt(instruction, reference));
     }
     if (!source) throw new Error('The model did not return figure source.');
-    let errors = (await api.check(source)).filter((e) => !e.warn);
-    if (errors.length) {
+    let problems = await api.check(source);
+    // Errors are always worth a second request, warnings only when the model is quick.
+    if (problems.some((e) => !e.warn) || (problems.length && Date.now() - started < 30000)) {
       progress.setMessage('Fixing the figure source…');
-      const retry = VP.normalizeFigureSource(await this.askModel(image, VP.figureRetryPrompt(instruction, reference, source, errors), think));
-      if (retry) {
-        const retryErrors = (await api.check(retry)).filter((e) => !e.warn);
-        if (retryErrors.length <= errors.length) { source = retry; errors = retryErrors; }
+      try {
+        const retry = await ask(VP.figureRetryPrompt(instruction, reference, source, problems));
+        const left = retry ? await api.check(retry) : null;
+        if (left && VP.problemScore(left) < VP.problemScore(problems)) { source = retry; problems = left; }
+      } catch (err) {
+        console.warn('[vision-paste] keeping the first figure source:', err);
       }
     }
-    return { source, errors };
+    return { source, errors: problems.filter((e) => !e.warn) };
   }
 
   /**
    * Turn an image into note content.
    * mode: 'auto' (ask the model what it shows), 'markdown', 'pseudocode' or 'figure'.
+   * In auto mode a picture from the clipboard is saved and embedded as it is, also when redrawing it fails.
    * fromEmbed: use the image embed at the cursor instead of the clipboard. The result goes
    * below it, or replaces it when "embedAction" is "replace".
    * Text results go where a placeholder was put, so the user can keep writing meanwhile;
@@ -424,7 +471,9 @@ class VisionPastePlugin extends Plugin {
       if (!api) return;
     }
 
+    const sourcePath = ctx && ctx.file ? ctx.file.path : '';
     let image;
+    let blob = null;
     let at = null;
     try {
       if (fromEmbed) {
@@ -433,13 +482,14 @@ class VisionPastePlugin extends Plugin {
           new Notice('Put the cursor on an image in the note, such as ![[screenshot.png]].');
           return;
         }
-        image = await this.loadEmbedImage(at.embed, ctx && ctx.file ? ctx.file.path : '');
+        image = await this.loadEmbedImage(at.embed, sourcePath);
       } else {
-        image = await readClipboardImage(Number(s.maxSide) || 0);
-        if (!image) {
+        blob = await readClipboardImage();
+        if (!blob) {
           new Notice('There is no image on the clipboard.');
           return;
         }
+        image = await prepareImage(blob, Number(s.maxSide) || 0);
       }
     } catch (err) {
       new Notice(`Vision Paste: ${err.message || err}`, 8000);
@@ -493,6 +543,12 @@ class VisionPastePlugin extends Plugin {
       return true;
     };
 
+    // Keep a pasted picture as an image: saved like a normal paste, embedded at the placeholder.
+    const putPicture = async () => {
+      const link = await this.saveImage(blob, sourcePath);
+      if (!putText(link)) await writeClipboardText(link);
+    };
+
     const started = Date.now();
     const secs = () => ((Date.now() - started) / 1000).toFixed(1);
     let progress = null;
@@ -503,9 +559,31 @@ class VisionPastePlugin extends Plugin {
         if (kind === 'figure') api = this.figureSuite();
       }
 
+      if (kind === 'picture') {
+        if (at) {
+          removeTag();
+          new Notice('This is a drawing or photo that text cannot replace; the image stays as it is.', 5000);
+        } else {
+          await putPicture();
+          new Notice(`Kept as ${KIND_LABEL.picture}: nothing in it to turn into text.`, 4000);
+        }
+        return;
+      }
+
       if (kind === 'figure') {
         progress = new Notice(mode === 'auto' ? 'This looks like a figure; redrawing it…' : 'Redrawing the figure…', 0);
-        const { source, errors } = await this.figureSource(api, image, progress);
+        let result;
+        try {
+          result = await this.figureSource(api, image, progress);
+        } catch (err) {
+          // The user did not ask for a figure here, so a pasted image must not get lost over it.
+          if (mode !== 'auto' || !blob) throw err;
+          progress.hide();
+          await putPicture();
+          new Notice(`Redrawing it as a figure failed, so the image was pasted as it is. ${err.message || err}`, 8000);
+          return;
+        }
+        const { source, errors } = result;
         progress.hide();
         // Hand the spot over to Figure Suite: its Insert replaces the selection.
         const loc = removeTag();
@@ -525,9 +603,10 @@ class VisionPastePlugin extends Plugin {
       }
 
       const pseudo = kind === 'pseudocode';
-      const answer = await this.askModel(image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt);
-      const markdown = pseudo ? VP.normalizePseudocode(answer) : VP.normalizeMarkdown(answer);
-      if (!markdown) throw new Error(pseudo && answer.trim() ? 'The model did not return pseudocode.' : 'The model returned no text.');
+      const answer = await this.askModel(image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt, { think: false });
+      const markdown = pseudo ? VP.normalizePseudocode(answer.text) : VP.normalizeMarkdown(answer.text);
+      if (!markdown) throw new Error(pseudo ? 'The model did not return pseudocode.' : 'The model returned no text.');
+      if (answer.truncated) new Notice('The answer stopped at the model\'s length limit, so the end is missing. Try a smaller part of the image.', 10000);
       if (!putText(markdown)) {
         await writeClipboardText(markdown);
         new Notice('The placeholder was removed, so the result was copied to the clipboard.');
@@ -564,7 +643,8 @@ class VisionPasteSettingTab extends PluginSettingTab {
       text: 'Copy a screenshot, then run one of the "Paste clipboard image …" commands (bind hotkeys in Settings → Hotkeys) '
         + 'or use the editor\'s right-click menu; for an image already in a note, put the cursor on it and run "Transcribe image at cursor …". '
         + 'The image is sent to the vision model set up below. '
-        + 'Pseudocode needs the Pseudocode Suite plugin and figures need the Figure Suite plugin; "detect type" only picks them when they are enabled.',
+        + 'Pseudocode needs the Pseudocode Suite plugin and figures need the Figure Suite plugin; "detect type" only picks them when they are enabled. '
+        + 'It pastes photos and drawings it cannot turn into text as ordinary images.',
       cls: 'setting-item-description',
     });
 
@@ -635,6 +715,12 @@ class VisionPasteSettingTab extends PluginSettingTab {
       .addText((t) => t.setValue(s.model).onChange(async (v) => { s.model = v; await save(); }));
 
     new Setting(containerEl)
+      .setName('Backup model')
+      .setDesc('Optional, at the same base URL. Asked as well when the model above fails or is slow to answer (6 seconds for detecting the type, '
+        + '12 for text, 20 for figures); whichever answers first is used. Slow answers are then paid for twice.')
+      .addText((t) => t.setValue(s.backupModel).onChange(async (v) => { s.backupModel = v; await save(); }));
+
+    new Setting(containerEl)
       .setName('Maximum image size')
       .setDesc('Longer side in pixels. Larger screenshots are scaled down before sending; 0 sends them as they are.')
       .addText((t) => t.setValue(String(s.maxSide)).onChange(async (v) => {
@@ -645,7 +731,7 @@ class VisionPasteSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Prompt')
-      .setDesc('What the model is asked to do with the image.')
+      .setDesc('What the model is asked to do with the image. A drawing next to the text is left out and marked [figure].')
       .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
         s.prompt = VP.DEFAULT_PROMPT;
         await save();
@@ -713,8 +799,8 @@ class VisionPasteSettingTab extends PluginSettingTab {
       }));
     new Setting(containerEl)
       .setName('Let the model think first')
-      .setDesc('Figures come out far more accurate (edge directions, labels, layout) when the model reasons before answering. '
-        + 'Sent as Anthropic "thinking" or Gemini "thinkingConfig"; OpenAI-compatible APIs decide this through the model you choose.')
+      .setDesc('Can help with dense graphs, but takes much longer, and some models think until they run out of time. '
+        + 'If that happens, the figure is asked for once more without thinking. Sent as Anthropic "thinking" or Gemini "thinkingConfig"; OpenAI-compatible APIs decide this through the model you choose.')
       .addToggle((t) => t.setValue(s.figureThinking).onChange(async (v) => { s.figureThinking = v; await save(); }));
 
     const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });

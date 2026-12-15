@@ -34,7 +34,7 @@ VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek
 
 `VP_FORMAT` 可取 `openai`、`anthropic`、`gemini`；需要时加 `VP_API_KEY`；加 `VP_MODE=pseudocode` 测伪代码模式。
 
-经 magpie 用 DeepSeek Flash 时，Anthropic 格式约 1 秒出结果，OpenAI 格式会开启思考，伪代码要 30–100 秒，所以本机 `data.json` 用的是 Anthropic 格式。
+本机 `data.json` 用 Anthropic 格式接 magpie 的免费路由组 `group/dsh-flash`，备用模型是组里的 `workbuddy/deepseek-v4.1-flash`（见“经路由组实测”）。
 
 `tests/test-core.js` 在 `../pseudocode-suite` 存在时，会用它的解析器检查伪代码输出没有无法识别的行（CI 里没有这个目录，自动跳过）。
 
@@ -62,11 +62,16 @@ VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek
 - 解析时跳过 Anthropic 的 `thinking` 块和 Gemini 的 `thought` 部分。
 - 占位符带时间戳，结果返回时按文本查找替换，期间用户继续编辑不受影响；找不到就写入剪贴板。
 - 伪代码模式只换提示词和清理函数：`VP.normalizePseudocode` 取出代码块内的内容、按 `\begin{algorithm}` 拆成多个块（没有环境就自动包上），`VP.indentAlgorithmic` 按开/中/闭命令重新缩进（`\Case`/`\Default` 会先关掉上一个 case）。输出格式就是 Pseudocode Suite 保存的格式。
-- 粘贴为图：通过 `app.plugins.getPlugin('figure-suite').api`（Figure Suite 1.2.0 起提供，`version: 1`）拿到 `syntaxReference(lang)`、`check(source)`、`open(source)`。提示词 = 设置里的指令 + Figure Suite 的语法手册（约 17 KB），所以手册更新后这里自动跟上。`check` 报错误（不算警告）时带着错误再问一次，取错误更少的那个；开着“先思考”但回答里没有源码时（DeepSeek 会想到 token 用完），不思考再问一次。最后用 `open` 打开 Figure Suite 面板，由用户核对后 Insert。
-- 实测（magpie → DeepSeek Flash，Anthropic 格式）：不思考约 1 秒，树和数组准确，自动机布局、图的边方向常错；思考时树、数组、自动机全对（7–30 秒），带权有向图仍可能读错弯曲的长边，偶尔 40–130 秒。
+- 粘贴为图：通过 `app.plugins.getPlugin('figure-suite').api`（Figure Suite 1.2.0 起提供，`version: 1`）拿到 `syntaxReference(lang)`、`check(source)`、`open(source)`。提示词 = 设置里的指令 + Figure Suite 的语法手册（约 17 KB），所以手册更新后这里自动跟上。`VP.normalizeFigureSource` 先修掉模型反复犯的写法错误（反斜杠写两遍、树标签没加引号、`graph box`、`index: none` 等）。`check` 报错误、或 30 秒内答完但有警告时，带着信息再问一次，取 `VP.problemScore` 更低的那个；开着“先思考”但超时或没有源码时，不思考再问一次。最后用 `open` 打开 Figure Suite 面板，由用户核对后 Insert。
+- 请求都走 `VP.ask`（超时、重试、服务器拒绝思考开关时去掉重发、截断标记）；`requestUrl` 不能取消，超时只是不再等。填了备用模型时由 `VP.firstAnswer` 并发，主备都不再各自重试；备用模型胜出后 5 分钟内由它先答（`backupFirstUntil`）。
+- 默认提示词不写进 `data.json`（`VP.storedSettings`），更新插件就能用上新的；1.4.0 及以前会写进去，`VP.readSettings` 按指纹认出旧默认值并升级。以后改默认提示词不需要再加指纹。
+- 经路由组实测（2026-12-15，DeepSeek V4.1 Flash）：
+  - WorkBuddy、workbuddy-ai、codearts 认 `thinking: disabled`；raccoon 不思考但排队 15–20 秒；opencode-zen-free、trae-cn 照样思考，trae-cn 连 `max_tokens` 也不理，难图会想到 16000 token 没有答案（此时组会换下一个成员）。提示词末尾的 `VP.DIRECT_HINT` 能明显缩短 trae-cn 在文字和伪代码上的思考。
+  - codearts 连续几次后每次要等 20–60 秒，组不会因为慢而换人，向同一个组再问一次也没用，所以备用模型要填具体成员。
+  - 37 张树、图、数组等（WorkBuddy，不思考）：每次请求 1–4 秒，最终都没有错误或警告；剩下的问题是密集有向图认错边、嵌套很深的图布局走样。思考版质量相近，但要 2–330 秒，有两张一直没有结果。
 - 依赖检查：伪代码插入后若 `pseudocode-suite` 没启用，提示安装；图在没有 Figure Suite 或版本过旧时直接提示、不调用模型。设置页标题和命令名都写明依赖。
 - 图片来源统一走 `runImage(editor, ctx, mode, fromEmbed)`：剪贴板或光标处的图片嵌入（`VP.findImageEmbeds` 解析 `![[…]]` 和 `![](…)`，先用 `metadataCache.getFirstLinkpathDest`，再按笔记所在文件夹拼相对路径；网络图片用 `requestUrl` 下载）。`prepareImage` 统一缩放，BMP/AVIF 转 PNG。占位符：剪贴板时放光标处；嵌入时追加在图片那一行后面（`\n\n` + 占位符），结果用 `VP.fitAsBlock` 保持前后空行；替换模式下再删掉同一行上的图片。图在交给 Figure Suite 前先删占位符，替换模式选中图片，让它的 Insert（`replaceSelection`）替换掉。
-- 自动判断类型：`VP.detectPrompt(kinds)` 只列出可用的类型（对应插件已启用），模型回答一个词，`VP.parseKind` 取最先出现的类型词，否则当文字。只剩文字一种时不发判断请求。实测 17 张图（文字页、图文混排页、Python 代码、CLRS/中文伪代码、树/图/数组/DFA 及其重画结果）两轮全对，每次 0.4–1.9 秒。
+- 自动判断类型：`VP.detectPrompt(kinds)` 只列出可用的类型（对应插件已启用），模型回答一个词，`VP.parseKind` 取最先出现的类型词，否则当文字。`picture`（照片、电路、物理插图等）始终提供：剪贴板图片用 `fileManager.getAvailablePathForAttachment`（Obsidian 1.5.7 起）存原图并嵌入，笔记里的图片不动。两个库的 251 张课程图（人工标注，提示词也是对着它们调的）：249 张判断正确，中位 0.8 秒；1.4.0 的三类提示词是 143 张。
 - AI 对话粘贴（`src/clip.js`，需要 DOM）：解析剪贴板 HTML，先把每个公式换成纯字母占位符（`VP.mathToken`，HTML 转 Markdown 时不会被转义），再调 Obsidian 的 `htmlToMarkdown`，最后 `VP.restoreMath` 换回 `$…$` / `$$…$$`（独立公式保留所在行缩进）。公式来源按顺序：KaTeX 的 `annotation`、MathJax 3 的辅助 MathML、MathJax 2 的 `script[type=math/tex]`、`data-math`/`data-tex` 等属性、裸 MathML；没有 TeX 注释的 MathML 用 `VPClip.mathmlToTex` 转换。代码块顶栏（语言名 + 复制按钮）去掉，语言名放到 code 的 class 上。
 - 普通粘贴走 `editor-paste`：只有剪贴板 HTML 里确实取出了公式，或打开了“每次粘贴都修复”且修复后文本有变化时才接管，否则交给 Obsidian；光标在代码块里时不接管。
 - `VP.fixAiMarkdown` 只改代码之外的部分（`VP.outsideCode` 跳过围栏代码块、遮住行内代码），front matter 不动。`\[…\]` 只有内容像公式（含 `\ ^ _ = + { } < >` 或单个字母）才转换，避免误改转义的方括号；来自 HTML 的文本不转换 `\[`（那是 turndown 转义的方括号）。

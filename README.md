@@ -50,13 +50,16 @@ $$
 
 ## Detect type
 
-**Paste clipboard image (detect type)** first asks the model, in one short request (about a second with a fast model), whether the image is mostly text, an algorithm in pseudocode, or a figure, and then does what the matching command would do:
+**Paste clipboard image (detect type)** first asks the model, in one short request (about a second with a fast model), whether the image is mostly text, an algorithm in pseudocode, a figure or a picture, and then does what the matching command would do:
 
 - **text**: slides, book pages, formulas, tables, program code, and pages that mix text with small pictures → Markdown;
 - **pseudocode** → a ` ```pseudo ` block, offered only when Pseudocode Suite is enabled;
-- **figure**: a diagram that is the whole image, such as a tree, graph, array or automaton → Figure Suite's panel, offered only when Figure Suite 1.2.0 or later is enabled.
+- **figure**: a diagram that is the whole image, such as a tree, graph, array or automaton → Figure Suite's panel, offered only when Figure Suite 1.2.0 or later is enabled;
+- **picture**: a photo, circuit, physics or geometry drawing, map or data chart, which text cannot replace → pasted as an ordinary image into your attachment folder (an image already in a note stays as it is).
 
-Without either suite it skips the question and transcribes as Markdown. The notice says what it decided; if it guessed wrong, run the specific command instead.
+The notice says what it decided; if it guessed wrong, run the specific command instead. If redrawing a figure fails, the screenshot is pasted as an image, so it is not lost.
+
+When a slide mixes text with a drawing, the text is transcribed and the drawing's place is marked *[figure]*.
 
 ## Images already in a note
 
@@ -106,9 +109,9 @@ tree
       _
 ```
 
-Compare the preview with your screenshot, fix anything that is off, and press **Insert**: the figure is saved as a PNG or SVG and embedded at the cursor, and you can reopen it later like any Figure Suite figure. If Figure Suite reports errors in the first answer, the model is asked once more with the error messages.
+Compare the preview with your screenshot, fix anything that is off, and press **Insert**: the figure is saved as a PNG or SVG and embedded at the cursor, and you can reopen it later like any Figure Suite figure. Common slips in the model's source are corrected automatically, and if Figure Suite still reports problems, the model is asked once more with the messages.
 
-Treat the result as a draft. Trees, arrays and tables usually come out exactly; in dense graphs check edge directions and weights. **Let the model think first** (on by default) makes figures much more accurate at the cost of time (seconds to a minute, depending on the model); it is sent as Anthropic `thinking` or Gemini `thinkingConfig`, while OpenAI-compatible APIs decide through the model you pick.
+Treat the result as a draft. Trees, arrays and tables usually come out right; in dense graphs check edge directions and weights. **Let the model think first** (off by default) can help there, but takes much longer, and some models think until they run out of time; the figure is then asked for once more without thinking. It is sent as Anthropic `thinking` or Gemini `thinkingConfig`, while OpenAI-compatible APIs decide through the model you pick.
 
 ## Pasting from AI chats
 
@@ -145,14 +148,17 @@ Code blocks, inline code and front matter are never changed, and nothing happens
 | Base URL | For example `https://api.openai.com/v1`, `https://api.anthropic.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, `http://localhost:11434/v1`. |
 | API key | Sent as `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`, depending on the format. Leave it empty for local servers that need none. |
 | Model | The provider's name for a model that **accepts images**. A text-only model either fails or, behind some gateways, gets a lossy description of the image. |
+| Backup model | Optional, at the same base URL. It is asked as well when the main model fails or is slow (6 s for detecting the type, 12 s for text, 20 s for figures), and the first answer is used; after that it goes first for five minutes. Slow answers are then paid for twice. |
 | Maximum image size | Screenshots whose longer side is larger are scaled down before sending (default 2000 px; 0 turns this off). |
 | Prompt | What the model is asked to do. The default asks for a faithful transcription in the original language, with `$`/`$$` math and Markdown tables. **Restore** brings it back. |
 | Pseudocode prompt | The same for **Paste clipboard image as pseudocode**: which `algorithmicx` commands to use and how to write names, calls and constants. |
 | Figure prompt | The instruction for **Paste clipboard image as figure**. Figure Suite's syntax reference is appended automatically. |
-| Let the model think first | For figures; on by default. |
+| Let the model think first | For figures; off by default. |
 | Images already in a note | For **Transcribe image at cursor**: keep the image and put the result below it (default), or replace the image. |
 
-The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` and `$$`, `$ x $` becomes `$x$` (Obsidian does not render the padded form), a code fence around the whole answer and `<think>` blocks are removed.
+The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` and `$$`, `$ x $` becomes `$x$` (Obsidian does not render the padded form), a code fence around the whole answer and `<think>` blocks are removed, `|` inside table formulas is written so that it does not split the cell, and page layout tags are dropped.
+
+For everything but figures with thinking on, the model is asked to answer without reasoning first (`thinking: disabled`, or a zero budget for Gemini); servers that reject the switch are asked again without it. Busy or failing servers and empty answers are retried once, and a request that gets no answer is given up after 90 seconds (180 for figures, 240 with thinking).
 
 ## Privacy and network use
 
