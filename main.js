@@ -24,10 +24,10 @@ VP.DEFAULT_PROMPT = [
   '2. Keep the original language, wording, numbering, punctuation and bold. Do not translate, summarize, correct or add anything, and write each part once.',
   '3. Keep paragraphs, but join lines that were only wrapped to fit the width. Bullets become "- " items, nested by four spaces. A wide gap between two parts of a line becomes one space.',
   '4. Use aligned, cases, pmatrix and similar environments for multi-line math.',
-  '5. Turn tables into Markdown tables; truth tables, Karnaugh maps and numbered proofs with a reason for each step are tables too. Write | inside math in a table as \\mid or \\lvert \\rvert.',
-  '6. Put program code in a fenced code block with its language.',
+  '5. Turn tables into Markdown tables; truth tables, Karnaugh maps and numbered proofs with a reason for each step are tables too. When the image shows no header row, leave the header cells empty. Write | inside math in a table as \\mid or \\lvert \\rvert.',
+  '6. Put program code and pseudocode in a fenced code block with its language (text for pseudocode), with the indentation of the image and without printed line numbers; inside it write plain characters (≤, ∈, ∞, a_1), no $ and no LaTeX. Code inside a sentence (operators, names, calls) goes in `backticks`, not in math.',
   '7. Do not describe drawings (circuits, diagrams, plots, photos) and do not copy the labels inside them: write [figure] on a line of its own where the drawing is.',
-  '8. Leave out page headers, footers, page numbers and watermarks. Use no HTML, also no entities such as &nbsp; or &emsp;.',
+  '8. Leave out page headers, footers (course name, chapter, page or slide number), logos, watermarks, icons and the arrows or squares that decorate titles; write no [figure] for them. Use no HTML, also no entities such as &nbsp; or &emsp;.',
   '9. Output only the transcription: no explanations and no code fence around it.',
 ].join('\n');
 
@@ -47,7 +47,7 @@ VP.PSEUDOCODE_PROMPT = [
   '\\end{algorithmic}',
   '\\end{algorithm}',
   'Rules:',
-  '1. Use only these commands: \\Procedure, \\Function, \\If, \\ElsIf, \\Else, \\For (with \\To or \\DownTo), \\ForAll{$v \\in S$} for for-each loops (the word each is added for you), \\While, \\Repeat ... \\Until{}, \\Loop, each closed by its \\End command; \\State, \\Return, \\Require, \\Ensure, \\Comment{}, \\Call{Name}{$args$}. A comment on a line of its own is \\State \\Comment{...}.',
+  '1. Use only these commands: \\Procedure, \\Function, \\If, \\ElsIf, \\Else, \\For (with \\To or \\DownTo), \\ForAll{vertex $v \\in S$} for for-each loops (the word each is added for you; keep a noun such as vertex when the image has one), \\While, \\Repeat ... \\Until{}, \\Loop, each closed by its \\End command; \\State, \\Return, \\Require, \\Ensure, \\Comment{}, \\Call{Name}{$args$}. A comment on a line of its own is \\State \\Comment{...}.',
   '2. Drop the line numbers. Indent two spaces per nesting level, following the indentation (or begin/end, braces) in the image.',
   '3. Math goes in $...$. Multi-letter variable names are \\mathit{name}. Use \\le, \\ge, \\ne, \\gets (only if the image shows ←), \\infty, \\lfloor \\rfloor. Write and, or, not as plain words between math runs.',
   '4. Procedure names in Title-Case with hyphens (INSERTION-SORT becomes Insertion-Sort). Calls go outside math: \\State $x =$ \\Call{Extract-Min}{$Q$}. Constants NIL, TRUE, FALSE are \\textsc{nil}, \\textsc{true}, \\textsc{false}.',
@@ -353,8 +353,8 @@ VP.describeError = function describeError(status, json, text) {
 /**
  * Pair single $ signs left to right within one line (skipping $$ and \$) and
  * trim the inside of pairs that start with whitespace: Obsidian does not render
- * "$ x $". Pairs that start with a non-space are left alone, so prices like
- * "$5 and $6" survive.
+ * "$ x $". A space before the closing $ only counts when the inside is clearly
+ * math, so prices like "$5 and $6" survive.
  */
 VP.fixInlineMathSpaces = function fixInlineMathSpaces(line) {
   const idx = [];
@@ -369,7 +369,7 @@ VP.fixInlineMathSpaces = function fixInlineMathSpaces(line) {
     const a = idx[k];
     const b = idx[k + 1];
     const inner = line.slice(a + 1, b);
-    if (/^\s/.test(inner) && inner.trim()) {
+    if ((/^\s/.test(inner) || (/\s$/.test(inner) && /\\[A-Za-z]|[_^=]/.test(inner))) && inner.trim()) {
       out += `${line.slice(last, a)}$${inner.trim()}$`;
       last = b + 1;
     }
@@ -401,9 +401,9 @@ VP.fitAsBlock = function fitAsBlock(text, before, after) {
 VP.splitDisplayMath = function splitDisplayMath(text) {
   const out = [];
   let fence = null;
-  let open = null; // indent of the $$ block being read
+  let open = null; // what stands before the $$ of the block being read: its indent and quote marks
   for (const line of text.split('\n')) {
-    const f = line.match(/^\s*(`{3,}|~{3,})/);
+    const f = line.match(fence ? FENCE : FENCE_START);
     if (open == null && f) {
       if (!fence) fence = f[1];
       else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
@@ -412,8 +412,8 @@ VP.splitDisplayMath = function splitDisplayMath(text) {
     }
     if (fence) { out.push(line); continue; }
     if (open == null) {
-      const one = line.match(/^(\s*)\$\$(.+?)\$\$\s*([.,;:。，；：]?)\s*$/);
-      const start = line.match(/^(\s*)\$\$(.*)$/);
+      const one = line.match(/^(\s*(?:>\s*)*)\$\$(.+?)\$\$\s*([.,;:。，；：]?)\s*$/);
+      const start = line.match(/^(\s*(?:>\s*)*)\$\$(.*)$/);
       if (one && !one[2].includes('$')) {
         out.push(`${one[1]}$$`, `${one[1]}${one[2].trim()}${one[3]}`, `${one[1]}$$`);
       } else if (start && !start[2].includes('$')) {
@@ -423,18 +423,73 @@ VP.splitDisplayMath = function splitDisplayMath(text) {
       } else out.push(line);
       continue;
     }
-    const end = line.match(/^(.*?)\$\$\s*(.*)$/);
+    // Inside a quote every line of the formula needs the quote mark too.
+    const quoted = open.includes('>');
+    const body = quoted ? line.replace(/^\s*(?:>\s*)+/, '') : line;
+    const end = body.match(/^(.*?)\$\$\s*(.*)$/);
     if (!end) {
-      if (line.trim()) out.push(line); // a blank line inside $$ breaks the block
+      if (body.trim()) out.push(quoted ? open + body : body); // a blank line inside $$ breaks the block
       continue;
     }
-    if (end[1].trim()) out.push(end[1].replace(/\s+$/, ''));
+    if (end[1].trim()) out.push((quoted ? open : '') + end[1].replace(/\s+$/, ''));
     out.push(`${open}$$`);
     if (end[2].trim()) out.push(`${open}${end[2].trim()}`);
     open = null;
   }
   if (open != null) out.push(`${open}$$`); // never leave the rest of the note inside math
   return out.join('\n');
+};
+
+// The start of a code block, also right behind a list mark (3. ```). A block ends on a bare fence only.
+const FENCE_START = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(`{3,}(?!.*`)|~{3,})/;
+const FENCE = /^\s*(`{3,}|~{3,})/;
+
+/** Printed line numbers (1, 2, 3 … in front of the lines) are not part of the code. */
+function dropLineNumbers(lines) {
+  const found = lines.map((line) => line.match(/^\s*(\d{1,3})(?:[.:]?(\s+)(?=\S)|\s*$)/));
+  let last = 0;
+  let starts = 0;
+  let count = 0;
+  let others = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (!found[i]) { if (lines[i].trim()) others++; continue; }
+    const n = Number(found[i][1]);
+    if (n === 1) starts++; else if (n !== last + 1 || !starts) return lines;
+    last = n;
+    count++;
+  }
+  // Each algorithm may have its name above line 1; more lines without a number mean that these are no line numbers.
+  if (count < 3 || others > starts) return lines;
+  const gaps = found.filter((m) => m && m[2] && m[1].length === 1).map((m) => m[2].length);
+  const column = 1 + Math.min(...gaps, 9); // where the code starts
+  return lines.map((line, i) => (found[i] ? line.slice(found[i][0].length - (found[i][2] || '').length + Math.max(1, column - found[i][1].length)) : line));
+}
+
+/** Indented or numbered lines without any Markdown: an image that shows nothing but code. */
+function looksLikeCode(text) {
+  if (/\$|\*\*|\\[([]|^\s*(?:#{1,6}|[-*+]|>)\s|^\s*\|/m.test(text)) return false;
+  const lines = text.split('\n');
+  return /^(?: {2,}|\t)\S/m.test(text) || dropLineNumbers(lines) !== lines;
+}
+
+const PLAIN_TEX = {
+  infty: '∞', le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠', in: '∈', notin: '∉', emptyset: '∅', varnothing: '∅',
+  cup: '∪', cap: '∩', setminus: '∖', subseteq: '⊆', gets: '←', leftarrow: '←', to: '→', rightarrow: '→', cdot: '·', times: '×',
+  land: '∧', lor: '∨', neg: '¬', lfloor: '⌊', rfloor: '⌋', lceil: '⌈', rceil: '⌉',
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', sigma: 'σ', phi: 'φ', Delta: 'Δ', Theta: 'Θ', Omega: 'Ω', Sigma: 'Σ',
+};
+
+/** Pseudocode is shown as it is, so a LaTeX symbol in it becomes the character. */
+const plainTex = (line) => line.replace(/\\([A-Za-z]+)(?![A-Za-z{])/g, (all, name) => PLAIN_TEX[name] || all);
+
+VP.cleanCodeBlocks = function cleanCodeBlocks(text) {
+  return text.replace(/^([ \t]*)(`{3,})([^\n`]*)\n([\s\S]*?)\n\1\2[ \t]*$/gm, (_, indent, fence, lang, body) => {
+    const lines = body.split('\n');
+    const inner = lines.every((l) => !l.trim() || l.startsWith(indent)) ? lines.map((l) => l.slice(indent.length)) : null;
+    const bare = inner ? dropLineNumbers(inner).map((l) => (l.trim() ? indent + l : l)) : lines;
+    const code = /^\s*text\s*$/i.test(lang) ? bare.map(plainTex) : bare;
+    return `${indent}${fence}${lang}\n${code.join('\n')}\n${indent}${fence}`;
+  });
 };
 
 const cellCount = (row) => row.trim().replace(/\\\|/g, '').replace(/^\||\|$/g, '').split('|').length;
@@ -455,7 +510,97 @@ VP.fixTablePipes = function fixTablePipes(text) {
   }).join('\n');
 };
 
-// Written out in full, so that math such as 0<p<1, x>2 is not taken for a tag.
+/** $$…$$ inside a table cell: a block cannot stand there, inline math in display size can. */
+VP.inlineTableMath = function inlineTableMath(text) {
+  return text.replace(/^[ \t]*\|.*$/gm, (row) => row
+    .replace(/\$\$([^$\n]+)\$\$/g, (_, tex) => `$\\displaystyle ${tex.trim()}$`)
+    // The | of \begin{array}{|c|} would split the cell: draw that box with \boxed, and drop other rules.
+    .replace(/\\begin\{array\}\{\|([lcr])\|\}((?:(?!\\begin\{array\}).)*?)\\end\{array\}/g, (_, col, body) => `\\boxed{\\begin{array}{${col}}${body.replace(/\\hline/g, '')}\\end{array}}`)
+    .replace(/(\\begin\{array\})\{([lcr| ]+)\}/g, (_, begin, cols) => `${begin}{${cols.replace(/[| ]/g, '')}}`));
+};
+
+/** Obsidian drops the cells of a row that go beyond the header, so give the header as many as the widest row. */
+VP.widenTables = function widenTables(text) {
+  const lines = text.split('\n');
+  for (let i = 1; i < lines.length; i++) {
+    if (!/^\s*\|[\s:|-]*-[\s:|-]*\|\s*$/.test(lines[i]) || !/^\s*\|.*\|\s*$/.test(lines[i - 1])) continue;
+    const cells = cellCount(lines[i]);
+    let widest = cells;
+    let j = i + 1;
+    for (; j < lines.length && /^\s*\|/.test(lines[j]); j++) widest = Math.max(widest, cellCount(lines[j]));
+    if (widest > cells) {
+      lines[i - 1] = lines[i - 1].trimEnd() + '  |'.repeat(widest - cellCount(lines[i - 1]));
+      lines[i] = lines[i].trimEnd() + ' --- |'.repeat(widest - cells);
+    }
+    i = j;
+  }
+  return lines.join('\n');
+};
+
+const MATH = /(\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/;
+const TEXT_COMMANDS = { textit: '*', emph: '*', textsl: '*', textbf: '**', texttt: '`' };
+
+/** LaTeX text commands left in the prose become Markdown; stray &, % and # inside a formula are escaped. */
+VP.fixStrayTex = function fixStrayTex(text) {
+  return text.split(MATH).map((part, i) => {
+    if (i % 2 === 0) return VP.wrapBareTex(part.replace(/[ \t]*\\q?quad(?![A-Za-z])[ \t]*/g, ' ').replace(/\\(textit|emph|textsl|textbf|texttt)\{([^{}\n]*)\}/g, (_, cmd, inner) => TEXT_COMMANDS[cmd] + inner + TEXT_COMMANDS[cmd]));
+    const marks = /\\begin\{/.test(part) ? /(^|[^\\])([%#])/g : /(^|[^\\])([&%#])/g;
+    return part.replace(marks, '$1\\$2');
+  }).join('');
+};
+
+// Commands that leave no doubt that the words around them are a formula.
+const BARE_TEX = /\\(?:setminus|cap|cup|in|notin|subseteq?|le|leq|ge|geq|ne|neq|to|rightarrow|Rightarrow|times|cdot|frac|sqrt|sum|int|infty|alpha|beta|gamma|delta|epsilon|varepsilon|theta|lambda|mu|pi|rho|sigma|tau|phi|varphi|omega|Delta|Omega|Theta|Sigma|land|lor|neg|forall|exists|mathbb|mathrm|mathcal|emptyset|varnothing)(?![A-Za-z])/;
+const isMathWord = (w) => !!w && !/[^!-~]|[`*]/.test(w) && !/[A-Za-z]{2}/.test(w.replace(/\\[A-Za-z]+(?:\{[A-Za-z]+\})?/g, ' '));
+const countOf = (s, ch) => s.split(ch).length - 1;
+
+/** A formula written without its $: the words around a TeX command that can only be math are wrapped. */
+VP.wrapBareTex = function wrapBareTex(text) {
+  return text.split('\n').map((line) => {
+    if (!BARE_TEX.test(line)) return line;
+    const words = line.split(/( +)/); // words at even places, gaps at odd ones
+    const out = [];
+    for (let i = 0; i < words.length; i++) {
+      if (i % 2 || !isMathWord(words[i])) { out.push(words[i]); continue; }
+      let to = i;
+      while (isMathWord(words[to + 2])) to += 2;
+      let from = i;
+      // List marks and the article a are not part of the formula.
+      while (from < to && /^(?:[-+|.,;:]+|\d+[.)]|\(?[a-z]\)|a|A|I)$/.test(words[from]) && !/^(?:[-+=<>]|\\)/.test(words[from + 2])) from += 2;
+      const run = words.slice(from, to + 1).join('');
+      if (!BARE_TEX.test(run) || run.includes('|') || countOf(run, '{') !== countOf(run, '}')) { out.push(words[i]); continue; }
+      const end = run.match(/[.,;:]*$/)[0];
+      out.push(words.slice(i, from).join(''), `$${run.slice(0, run.length - end.length)}$${end}`);
+      i = to;
+    }
+    return out.join('');
+  }).join('\n');
+};
+
+const EQUATION_NUMBER = '\\(((?:[A-Z]\\.?)?\\d+(?:[.-]\\d+)*[a-z]?)\\)';
+
+/** An equation number beside or right below a displayed formula becomes its \tag. */
+VP.tagEquations = function tagEquations(text) {
+  return text
+    .replace(new RegExp(`\\s*\\\\q?quad\\s*${EQUATION_NUMBER}[ \\t]*\\n([ \\t>]*\\$\\$)[ \\t]*$`, 'gm'), ' \\tag{$1}\n$2')
+    .replace(new RegExp(`^(\\$\\$\\n)((?:(?!\\$\\$|.*\\\\tag\\{).*\\n)+)\\$\\$\\n+${EQUATION_NUMBER}[ \\t]*$`, 'gm'), (_, start, body, number) => `${start}${body.trimEnd()} \\tag{${number}}\n$$`);
+};
+
+const TITLE_MARK = '[▶►➢➤➔❖◆■◼❑❏]';
+
+/** Arrows and squares in front of a line: bullets when several lines in a row have one, otherwise decoration. */
+VP.fixTitleMarks = function fixTitleMarks(text) {
+  const lines = text.split('\n');
+  const bare = new RegExp(`^([ \\t]*)(${TITLE_MARK})[ \\t]+(?=\\S)`);
+  const mark = (i) => { const m = lines[i] !== undefined && lines[i].match(bare); return m ? m[2] : ''; };
+  const next = lines.map((line, i) => {
+    const m = line.match(bare);
+    if (m) return m[1] + (mark(i - 1) === m[2] || mark(i + 1) === m[2] ? '- ' : '') + line.slice(m[0].length);
+    return line.replace(new RegExp(`^([ \\t]*(?:#{1,6} |> |[-*+] )?(?:\\*\\*)?)${TITLE_MARK}[ \\t]+(?=\\S)`), '$1');
+  });
+  return next.join('\n');
+};
+
 /**
  * Nest lists by four spaces per level, whatever step the model used (two spaces look flat
  * in the editor). Lines that belong to an item move along with it.
@@ -471,6 +616,7 @@ VP.fixListIndent = function fixListIndent(text) {
     const mark = /^(?:`{3,}|~{3,})/.test(rest);
     if (!fence && !mark && /^(?:[-*+]|\d{1,9}[.)])\s/.test(rest)) {
       open = open.filter((i) => i < indent).concat(indent);
+      if (FENCE_START.test(rest)) fence = true;
       return ' '.repeat((open.length - 1) * 4) + rest;
     }
     if (!fence) open = open.filter((i) => i < indent);
@@ -483,16 +629,18 @@ VP.fixListIndent = function fixListIndent(text) {
 /** Entities and characters that only make a gap. */
 const GAP = /(?:&(?:nbsp|ensp|emsp|thinsp|#160|#8194|#8195|#x2003);|[\u00a0\u2002-\u200a\u3000])+/gi;
 
+// Written out in full, so that math such as 0<p<1, x>2 is not taken for a tag.
 const LAYOUT_TAG = /<\/?(?:div|center|p|span|font)(?:\s+[\w-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?>/gi;
 
 /** Clean model output into Markdown that Obsidian renders. */
 VP.normalizeMarkdown = function normalizeMarkdown(text) {
   let s = VP.stripThinking(text).replace(/\r\n/g, '\n');
   // Only a fence around the whole answer is dropped, not a transcribed code block.
-  const fence = s.trim().match(/^```(?:markdown|md|latex|tex|text)?[ \t]*\n([\s\S]*?)\n```$/i);
-  if (fence && !/^```/m.test(fence[1])) s = fence[1];
+  const fence = s.trim().match(/^```(markdown|md|latex|tex|text)?[ \t]*\n([\s\S]*?)\n```$/i);
+  if (fence && !/^```/m.test(fence[2]) && !(/^(?:text)?$/i.test(fence[1] || '') && looksLikeCode(fence[2]))) s = fence[2];
   s = VP.outsideCode(s, (part) => {
     let t = part;
+    t = t.replace(/^([ \t]*(?:>[ \t]*)+)\\\[([\s\S]*?)\\\]/gm, (_, quote, inner) => `${quote}$$\n${inner.trim()}\n$$`);
     t = t.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
     t = t.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
     // Page furniture and layout tags some models add.
@@ -501,11 +649,16 @@ VP.normalizeMarkdown = function normalizeMarkdown(text) {
     t = t.replace(/^((?:[ \t]|&(?:nbsp|ensp|emsp);|[\u00a0\u2002\u2003\u3000])+)/gim, (lead) => lead.replace(GAP, (g) => ' '.repeat(2 * (g.match(/&\w+;|[^&\w;]/g) || []).length)));
     t = t.replace(GAP, ' ').replace(/(\S) {2,}(?=\S)(?![^\n]*\|)/g, '$1 ');
     t = t.replace(/^([ \t]*)(?:[•●▪◦○‣∙][ \t]*|·[ \t]+)(?=\S)/gm, '$1- '); // some models leave no space after the bullet
+    t = t.replace(/^([ \t]*[-*+][ \t]+)(?:[•●▪◦○‣∙·][ \t]*|[–—][ \t]+)(?=\S)/gm, '$1'); // a bullet or dash copied after the list mark
+    t = VP.fixTitleMarks(t);
+    t = t.replace(/!\[[^\[\]\n]*\]\((?!https?:)[^()\n]*\)/g, '[figure]'); // the model has no image file to link to
+    t = t.replace(/[ \t]*(?:[.·…][ \t]?){6,}[ \t]*(\d+)[ \t]*$/gm, ' … $1'); // dot leaders of a table of contents
+    t = t.replace(/(^|[^!\]])\[([^\[\]\n]+)\]\(([^()\n]*)\)/g, (all, before, label, target) => (target.trim() === label.trim() && !/^(?:https?:|mailto:|www\.)/i.test(target) ? before + label : all)); // a link whose address is only its text
     return t;
   });
-  s = VP.fixListIndent(VP.splitDisplayMath(s));
-  s = VP.outsideCode(s, (part) => part.split('\n').map(VP.fixInlineMathSpaces).join('\n').replace(/\n{3,}/g, '\n\n'));
-  s = VP.outsideCode(s, (part) => VP.fixTablePipes(part).replace(/[*_]*\[figure(?::[^\]\n]*)?\][*_]*(?!\()/gi, VP.FIGURE_MARK));
+  s = VP.fixListIndent(VP.splitDisplayMath(VP.cleanCodeBlocks(s)));
+  s = VP.outsideCode(s, (part) => VP.fixStrayTex(VP.tagEquations(part.split('\n').map(VP.fixInlineMathSpaces).map(VP.fixEmphasisPunctuation).join('\n'))).replace(/\n{3,}/g, '\n\n'));
+  s = VP.outsideCode(s, (part) => VP.widenTables(VP.fixTablePipes(VP.inlineTableMath(part))).replace(/[*_]*\[figure(?::[^\]\n]*)?\][*_]*(?!\()/gi, VP.FIGURE_MARK));
   return s.trim();
 };
 
@@ -579,6 +732,9 @@ VP.normalizePseudocode = function normalizePseudocode(text) {
   // Pseudocode Suite writes "for each" itself.
   s = s.replace(/\\(ForAll|ForEach)\{\s*(?:each|all)\s+/g, '\\$1{');
 
+  // A long statement that wraps in the image: the rest is not a line of its own.
+  s = s.replace(/[ \t]*\n[ \t]*\\State[ \t]+\\(?:hspace\*?\{[^{}]*\}|q?quad)[ \t]*(?=\$?[ \t]*(?:[+\-*/=<>]|\\(?:cdot|times|land|lor|cup|cap|le|ge)\b))/g, ' ');
+
   const algorithms = [...s.matchAll(/\\begin\{algorithm\}[\s\S]*?\\end\{algorithm\}/g)].map((m) => m[0]);
   if (!algorithms.length) {
     const body = s.match(/\\begin\{algorithmic\}[\s\S]*?\\end\{algorithmic\}/g);
@@ -615,7 +771,7 @@ VP.outsideCode = function outsideCode(text, fn) {
     buf = [];
   };
   for (const line of lines) {
-    const m = line.match(/^\s*(`{3,}|~{3,})/);
+    const m = line.match(fence ? FENCE : FENCE_START);
     if (fence) {
       parts.push(line);
       if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.trim().slice(m[1].length).trim()) fence = null;
@@ -632,12 +788,13 @@ VP.outsideCode = function outsideCode(text, fn) {
 };
 
 // Sentence punctuation that may sit inside **…** right before the closing marker.
-const TRAILING_PUNCT = /[：:，,。．.；;！!？?、…]+$/;
+const TRAILING_PUNCT = /\s*[：:，,。．.；;！!？?、…—–-]+$/;
 
 /**
  * Bold that ends in punctuation and runs straight into text (**注意：**后文) is
  * not bold in CommonMark, so Obsidian shows the asterisks. Move the punctuation
- * out: **注意**：后文.
+ * out: **注意**：后文. After a closing bracket a space does the same, and spaces at
+ * the inner edges (** a**) go outside.
  */
 VP.fixEmphasisPunctuation = function fixEmphasisPunctuation(line) {
   const idx = [];
@@ -649,10 +806,18 @@ VP.fixEmphasisPunctuation = function fixEmphasisPunctuation(line) {
   for (let k = 0; k + 1 < idx.length; k += 2) {
     const a = idx[k];
     const b = idx[k + 1];
-    const inner = line.slice(a + 2, b);
+    const raw = line.slice(a + 2, b);
+    const inner = raw.trim();
     const next = line[b + 2];
     const punct = inner.match(TRAILING_PUNCT);
-    if (punct && punct[0].length < inner.length && next && !/[\s\p{P}\p{S}]/u.test(next)) {
+    if (inner && raw !== inner) {
+      const gap = (edge, beside) => (edge && beside && !/\s/.test(beside) ? ' ' : '');
+      out += `${line.slice(last, a)}${gap(/^\s/.test(raw), line[a - 1])}**${inner}**${gap(/\s$/.test(raw), next)}`;
+      last = b + 2;
+    } else if (/[)\]）】」”"]$/.test(inner) && next && !/[\s\p{P}\p{S}]/u.test(next)) {
+      out += `${line.slice(last, b + 2)} `;
+      last = b + 2;
+    } else if (punct && punct[0].length < inner.length && next && !/[\s\p{P}\p{S}]/u.test(next)) {
       out += `${line.slice(last, a)}**${inner.slice(0, -punct[0].length)}**${punct[0]}`;
       last = b + 2;
     }
@@ -787,9 +952,27 @@ function quoteTreeLabel(line) {
   return `${m[1]}"${words.slice(0, n).join(' ')}"${words.slice(n).map((w) => ` ${w}`).join('')}`;
 }
 
+// Colour names models use that Figure Suite does not have.
+const COLOUR_NAMES = {
+  lightgray: 'light', lightgrey: 'light', silver: 'light', grey: 'gray', darkgray: 'dark', darkgrey: 'dark',
+  cyan: 'lightblue', skyblue: 'lightblue', teal: 'blue', navy: 'blue', darkblue: 'blue', darkgreen: 'green',
+  darkred: 'red', lightred: 'pink', salmon: 'pink', lightyellow: 'yellow', gold: 'yellow', lightorange: 'orange',
+  darkorange: 'orange', brown: 'tan', beige: 'tan', violet: 'purple', magenta: 'purple',
+};
+const colourAfter = (before) => new RegExp(`(${before})(${Object.keys(COLOUR_NAMES).join('|')})(?=\\s|$)`, 'gi');
+const COLOUR_OPTION = colourAfter('\\S@|\\s\\w*color=');
+const COLOUR_WORD = colourAfter('\\S(?:\\s+|@)|\\s\\w*color=');
+
+/** The nearest colour Figure Suite knows, for @colour and options; a bare word is one only where `words` says so (in an array it is a value). */
+function knownColours(line, words) {
+  return line.split(/("[^"]*")/).map((part, i) => (i % 2 ? part : (i ? `x${part}` : part)
+    .replace(words ? COLOUR_WORD : COLOUR_OPTION, (_, before, name) => before + COLOUR_NAMES[name.toLowerCase()]).slice(i ? 1 : 0))).join('');
+}
+
 /** Slips that models make again and again in Figure Suite source, where the meaning is clear. */
-function repairFigureLine(line, state) {
-  const head = line.match(/^(\w+)\b/);
+function repairFigureLine(source, state) {
+  const head = source.match(/^(\w+)\b/);
+  const line = knownColours(source, !head && /^(?:tree|graph)$/.test(state.block));
   if (head) {
     state.block = head[1];
     // "graph box" names the block "box"; what is meant is the node shape
@@ -914,7 +1097,8 @@ VP.detectPrompt = function detectPrompt(kinds) {
   return [
     'What kind of image is this? Answer with exactly one word from this list:',
     ...kinds.map((k) => `- ${KIND_WORDS[k]}: ${hint(k)}`),
-    'If full sentences, formulas or tables carry most of the content, answer text even when there is a drawing beside them.',
+    'If there are sentences, bullet points, formulas, tables or code besides a drawing, answer text, also when the drawing is the larger part. The title or caption of a drawing, its labels and short remarks that point at a part of it do not count.',
+    ...(kinds.includes('pseudocode') ? ['Answer pseudocode only when the algorithm is all there is, apart from a title or caption.'] : []),
     ...(kinds.includes('figure') && kinds.includes('picture')
       ? ['If any part of a drawing is a gate, a circuit element, a physical object or a shaded 3-D shape, it is a picture, not a figure.'] : []),
   ].join('\n');

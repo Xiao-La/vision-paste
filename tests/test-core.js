@@ -282,3 +282,62 @@ eq(VP.problemScore([{ warn: true }, { warn: true }]) < VP.problemScore([{ msg: '
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();
+
+// ---- found on random pages of slides and textbooks ----
+eq(N('> 证明: \\(a\\)\n> \\[\nx = 1\n\\]\n> 完'), '> 证明: $a$\n> $$\n> x = 1\n> $$\n> 完', 'display math in a quote keeps the quote mark on every line');
+eq(N('> $$x = 1$$'), '> $$\n> x = 1\n> $$', 'one-line display math in a quote');
+eq(N('| C | D |\n|---|---|\n| 0 | X | no change |\n| 1 | 0 | Q |'), '| C | D |  |\n|---|---| --- |\n| 0 | X | no change |\n| 1 | 0 | Q |', 'a header narrower than its rows is widened');
+eq(N('| a | b |\n|---|---|\n| $|x|$ | 1 |'), '| a | b |\n|---|---|\n| $\\vert x\\vert$ | 1 |', 'a bare | in math is not taken for an extra column');
+eq(N('- •Monocytes\n- • Mast cells'), '- Monocytes\n- Mast cells', 'a bullet copied after the list mark is dropped');
+eq(N('➢ The Master Theorem\n\n1. If'), 'The Master Theorem\n\n1. If', 'the arrow in front of a title is dropped');
+eq(N('**➢ Introduction**\n\n# ▶ Insert\n\n▶ **BFS**'), '**Introduction**\n\n# Insert\n\n**BFS**', 'also inside bold and headings');
+eq(N('➢ one\n➢ two'), '- one\n- two', 'several lines with the same arrow are a list');
+eq(N('证毕 ■\n\n■'), '证毕 ■\n\n■', 'an end-of-proof square stays');
+eq(N('in \\textit{Science}. [\\textbf{Hint}: $\\textit{key} = 1$]'), 'in *Science*. [**Hint**: $\\textit{key} = 1$]', 'TeX text commands outside math become Markdown');
+eq(N('$&$ and $50%$ and $a \\& b$'), '$\\&$ and $50\\%$ and $a \\& b$', 'stray & and % in a formula are escaped');
+eq(N('$\\begin{matrix} a & b \\end{matrix}$'), '$\\begin{matrix} a & b \\end{matrix}$', 'the & of an environment stays');
+eq(N('$$\nx = 1. \\qquad (7.94)\n$$'), '$$\nx = 1. \\tag{7.94}\n$$', 'an equation number becomes a tag');
+eq(N('$$\nx = 1\n$$\n(5.73)\n\nwhere'), '$$\nx = 1 \\tag{5.73}\n$$\n\nwhere', 'an equation number below the formula becomes a tag');
+eq(N('$$\nx = 1 \\tag{1}\n$$\n\n(2)'), '$$\nx = 1 \\tag{1}\n$$\n\n(2)', 'a formula gets one tag only');
+eq(N('$$\na = 1\n$$\n\n(a) Show'), '$$\na = 1\n$$\n\n(a) Show', 'a question letter is no equation number');
+eq(N('第 6 题 . . . . . . . . . 89'), '第 6 题 … 89', 'dot leaders are shortened');
+eq(N('[Lab 4 行为建模](Lab 4 行为建模) [a](https://a.b)'), 'Lab 4 行为建模 [a](https://a.b)', 'a link without an address becomes text');
+eq(N('** —From Simulation**'), '**—From Simulation**', 'spaces inside bold markers go');
+eq(N('**a** b **c**'), '**a** b **c**', 'text between two bold parts is left alone');
+eq(N('**Short Answer --**Write'), '**Short Answer** --Write', 'bold ending in dashes');
+eq(N('**注意：**后文，**（一）**后文'), '**注意**：后文，**（一）** 后文', 'bold ending in punctuation or a bracket');
+eq(VP.parseKind('text', ['markdown', 'figure']), 'markdown', 'kind word text');
+
+eq(N('2. For any events $A, B$, P(A \\setminus B) = P(A) - P(A \\cap B).'), '2. For any events $A, B$, $P(A \\setminus B) = P(A) - P(A \\cap B)$.', 'a formula without its $ gets them');
+eq(N('- x \\in A holds, and a \\le b 时'), '- $x \\in A$ holds, and $a \\le b$ 时', 'also in a list and before Chinese');
+eq(N('C:\\Program Files\\Java and `x \\in A`'), 'C:\\Program Files\\Java and `x \\in A`', 'paths and code are no formulas');
+eq(N('| a | b |\n|---|---|\n| $$\\frac{1}{2}$$ | 1 |'), '| a | b |\n|---|---|\n| $\\displaystyle \\frac{1}{2}$ | 1 |', 'display math inside a table cell');
+
+eq(N('- – $c$ is the image\n- –5 stays'), '- $c$ is the image\n- –5 stays', 'a dash copied after the list mark is dropped');
+eq(N('$a$ \\quad $b \\quad c$'), '$a$ $b \\quad c$', '\\quad between formulas becomes a space');
+eq(N('| a | b |\n|---|---|\n| $\\begin{array}{|c|}\\hline x \\\\ y \\\\ \\hline\\end{array}$ | 1 |'), '| a | b |\n|---|---|\n| $\\boxed{\\begin{array}{c} x \\\\ y \\\\ \\end{array}}$ | 1 |', 'a box drawn with array rules in a table cell');
+eq(N('3. ```\n   a\n     • b\n   ```\n\n• c'), '3. ```\n   a\n     • b\n   ```\n\n- c', 'a code block that starts behind a list number');
+
+const figureOf = (t) => VP.normalizeFigureSource(t).replace(/^```\w+\n|\n```$/g, '');
+eq(figureOf('tree shape=circle\n  11 black\n    2 lightgray\n      1 grey below=y'), 'tree shape=circle\n  11 black\n    2 light\n      1 gray below=y', 'unknown colour names in a tree become known ones');
+eq(figureOf('graph\n  a (0,0) "cyan" cyan\n  a -> b "x" color=darkred'), 'graph\n  a (0,0) "cyan" lightblue\n  a -> b "x" color=red', 'also in a graph, while labels stay');
+eq(figureOf('array A\n  5@lightgray 2 4'), 'array A\n  5@light 2 4', 'and for coloured cells');
+
+eq(figureOf('array A\n  silver gold 3@grey'), 'array A\n  silver gold 3@gray', 'words in an array are values, not colours');
+eq(N('- ```a``` b\n\n• c'), '- ```a``` b\n\n- c', 'a code span in a list item opens no block');
+
+eq(VP.normalizePseudocode('\\begin{algorithmic}\n\\State $c =$ \\Call{F}{$a$}\n  \\State \\hspace{2em} $+$ \\Call{F}{$b$}\n\\State \\hspace{1em} $d = 1$\n\\end{algorithmic}').match(/\\State/g).length, 2, 'a wrapped statement is joined, an indented one is not');
+
+eq(N('```text\nF(x)\n1 if x == 1\n2   return x\n3 return 0\n\nG(x)\n1 a\n2   b\n```'), '```text\nF(x)\nif x == 1\n  return x\nreturn 0\n\nG(x)\na\n  b\n```', 'printed line numbers are dropped from code');
+eq(N('```\n1  a\n2  b\n3  c\n4  d\n5  e\n6  f\n7  g\n8  while x\n9      h\n10     i\n11 j\n```'), '```\na\nb\nc\nd\ne\nf\ng\nwhile x\n    h\n    i\nj\n```', 'line numbers in a column of their own');
+eq(N('```\n1 2 3\n4 5 6\n7 8 9\n```\nb'), '```\n1 2 3\n4 5 6\n7 8 9\n```\nb', 'numbers that do not count the lines stay');
+eq(N('```\nx = [\n1 a\n2 b\n3 c\n]\n```\nb'), '```\nx = [\n1 a\n2 b\n3 c\n]\n```\nb', 'numbers inside other code stay');
+
+eq(N('```\n第一行\n- 列表\n    - $x$\n```'), '第一行\n- 列表\n    - $x$', 'a bare fence around Markdown is still dropped');
+eq(N('```text\nif a:\n    b()\n```'), '```text\nif a:\n    b()\n```', 'an image of nothing but code keeps its fence');
+
+eq(N('```text\nx = -\\infty\nif u \\in S\n  a_1 \\le \\foo{b}\n```'), '```text\nx = -∞\nif u ∈ S\n  a_1 ≤ \\foo{b}\n```', 'LaTeX symbols in pseudocode become characters');
+eq(N('```java\nString s = "\\in";\n```\na'), '```java\nString s = "\\in";\n```\na', 'program code is left alone');
+eq(N('a\n\n![ripple](image)\n\nb ![x](https://a.b/c.png)'), 'a\n\n*[figure]*\n\nb ![x](https://a.b/c.png)', 'an invented image link becomes the figure mark');
+
+eq(N('when $A \\cap B = $ for $i$, not $5 and $6'), 'when $A \\cap B =$ for $i$, not $5 and $6', 'a space before the closing $ is trimmed in math only');
