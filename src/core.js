@@ -45,17 +45,56 @@ VP.PSEUDOCODE_PROMPT = [
 VP.FIGURE_PROMPT = [
   'Redraw the figure in the image as source for Figure Suite, an Obsidian plugin that draws algorithm, data-structure and theory figures from text. Its syntax reference follows the rules.',
   'Rules:',
-  '1. Pick the block kinds that match the picture (array, table, tree, graph, list, chains, plot, sets, seq, timeline). Anything with a root and children is a tree, also syntax trees, decision trees and heaps; use graph for the rest. Combine blocks with panel, arrow, link and text when the image has several parts; these start at the left margin, never inside a graph. Steps drawn below each other are joined by arrow dir=down. The caption of a part goes on its panel line: panel (a) before.',
-  '2. Reproduce the content exactly: every value, label, node, edge, weight, pointer, brace, coloured cell or node, caption and sub-figure letter such as (a). Add nothing that is not there: write array index=none on the block line unless the image shows indices, and _ for a cell that is empty.',
+  '1. Pick the block kinds that match the picture (array, table, tree, graph, list, chains, plot, sets, seq, timeline). Anything with a root and children is a tree, also syntax trees, decision trees and heaps; a column of numbered slots with a list hanging from each (adjacency lists, hash tables) is chains; use graph for the rest. Combine blocks with panel, arrow, link and text when the image has several parts; these start at the left margin, never inside a graph. Steps drawn below each other are joined by arrow dir=down. The caption of a part goes on its panel line: panel (a) before. Drawings that stand beside each other or carry their own letter are panels of their own, in reading order, with figure cols= as in the image (figure is written once, on the first line). A letter such as (a) belongs to everything above or beside it up to the next letter: blocks that share it stay in one panel, side by side with panel (a) dir=row. A heading above some drawings is a text block at the top of the first of those panels.',
+  '2. Reproduce the content exactly: every value, label, node, edge, weight, pointer, brace, coloured cell or node, caption and sub-figure letter such as (a). Add nothing that is not there, no names and no self-loops either: write array index=none on the block line unless the image shows indices, and _ for a cell that is empty (_@gray when it is shaded). A column of cells is array A vertical. Row and column numbers of a table go into rows: and cols:, not into the cells.',
   '3. Node shapes as drawn: rectangles are box (tree shape=box, or box on the node line), circles are circle, and labels without any outline are none (tree shape=none).',
   '4. Labels are TeX math: x_1, \\infty, \\le, \\alpha, NIL. Words are \\text{rainy}. Commands take one backslash, also inside quotes; two backslashes and a space start a new line: "\\alpha = 3 \\\\ \\beta = 2". A label with a space anywhere in it must be in double quotes: "\\langle 1,2,3 \\rangle", "n - 1". Do not use \\left, \\right or $ in labels. Keep text in its original language.',
-  '5. Tree: the label of the edge to the parent and its style go on the line of the child: "\\langle 1,2,3 \\rangle" box edge=\\le thick ecolor=orange. A lone child on the right needs _ as its left sibling, and one on the left needs _ after it.',
+  '5. Tree: the label of the edge to the parent and its style go on the line of the child: "\\langle 1,2,3 \\rangle" box edge=\\le thick ecolor=orange. A lone child on the right needs _ as its left sibling, and one on the left needs _ after it. Trees side by side under one caption (a forest) are one tree block: every root starts at the same indentation. A node without a label is "", never _ (that is an empty slot). Greek letters or values hanging without an outline are none: \\alpha none. Arrows that point to the parent are tree arrows=up, and a root with an arrow to itself is written with loop: c loop. A triangle hanging from a node is a subtree, written as a child: "" tri.',
   '6. Graph: give every node a short unique id on one line of its own, with all its options, then list the edges: a (0,1) "x" above=3. When several nodes show the same label, their ids differ: p1 (0,0) "P" and p2 (2,0) "P". A small dot with its name beside it is v1 (0,1) "" point above=v_1, with left=, right= or below= when the name is there. An empty circle is a (0,0) "" circle.',
   '7. Graph edges: a -> b, a -- b for lines without arrowheads, then the label, then options: a -> b "x" bend=20 red thick. Never attach @colour to an edge label. Check every edge: which end has the arrowhead, which nodes it really joins where lines cross, and which label belongs to it. Two curved edges between the same nodes usually go in opposite directions.',
   '8. Arrangement: unless the graph is a plain chain, give every node coordinates read off the image (x to the right, y up, neighbours about 1 to 2 apart), so that rows, columns and shapes stay as drawn. Put pointers, braces and notes on the same side as in the image.',
-  '9. Draw on the default white background with the default black lines, also when the image is light on dark. Use colour only where it carries meaning (highlighted nodes, cells or edges), as the nearest named colour.',
+  '9. Draw on the default white background with the default black lines, also when the image is light on dark. Use colour only where it carries meaning (highlighted nodes, cells or edges), as the nearest named colour, and the same one for the same thing in every panel. Keep black, dark and gray nodes as they are. A cream or beige fill that all ordinary nodes share is decoration: leave it out.',
   '10. Output only the Figure Suite source: no explanations and no code fences.',
 ].join('\n');
+
+/**
+ * Graphs whose edges are worth a second look: with a handful of edges the first answer is
+ * right; beyond about 18 the model rarely finishes thinking within TIMEOUT.check.
+ */
+VP.CHECK_EDGES = [7, 18];
+VP.needsCheck = function needsCheck(source) {
+  let graph = false;
+  let edges = 0;
+  for (const line of String(source || '').split('\n')) {
+    if (/^\S/.test(line)) graph = /^graph\b/.test(line) && !/\bhasse\b/.test(line);
+    else if (graph && !/^\s+\w+:/.test(line)) edges += (line.replace(/"[^"]*"/g, '').match(/\s(?:<->|->|<-|--)\s/g) || []).length;
+  }
+  return edges >= VP.CHECK_EDGES[0] && edges <= VP.CHECK_EDGES[1];
+};
+
+/** Is `checked` still the same drawing: as many blocks, and about as many lines? */
+VP.sameGraphs = function sameGraphs(source, checked) {
+  const blocks = (s) => s.split('\n').filter((l) => /^(?!figure|panel|text|link|space)\w/.test(l)).length;
+  const lines = (s) => s.split('\n').filter((l) => l.trim()).length;
+  return blocks(source) === blocks(checked) && lines(checked) > lines(source) * 0.7 && lines(checked) < lines(source) * 1.5;
+};
+
+/** Ask for the edges of a drawn graph to be compared with the image. */
+VP.figureCheckPrompt = (source) => [
+  'The text below redraws the figure in the image for Figure Suite, an Obsidian plugin. Check it against the image edge by edge: for every line or arrow in the image, which two nodes it joins, at which end the arrowhead is, its label, and whether it is highlighted. Go through the edges once; leave positions, curves and captions as they are.',
+  'Then output the complete source with the wrong edges corrected, in the same syntax, and nothing else.',
+  '',
+  source,
+].join('\n');
+
+/** Rules for syntax that only newer versions of Figure Suite have: [text in the reference, rule]. */
+VP.FIGURE_EXTRAS = [
+  ['a -> b hl', 'An edge drawn over a broad coloured or gray band is highlighted, with the colour of the band: a -- b 4 hl=gray, hl=blue, hl=orange. Do not write it as thick or as a coloured edge. A node with a broad coloured ring around it gets hl=orange on its line; its own fill is separate. Give each edge its own hl by looking at that edge.'],
+  ['a -> b wavy', 'A wavy line that joins two nodes is an edge with the word wavy: u -> v wavy "p_1". A brace over or under a part of the graph is a curve: line with its label.'],
+  ['points: (0,0) (4,8) (4,2) line', 'In a plot, a line made of straight pieces is points: with the word line, read off at its corners.'],
+  ['curve: (', 'A long curved line that does not join nodes as an edge is a curve: line inside the graph with three to seven points read off the image: a cut through the graph, a path drawn beside the nodes. A shaded area around nodes is never a curve but group: a b c.'],
+  ['list S_1 set', 'A linked list with an object that holds head and tail, where the nodes point back to the object, is list S_1 set with only the elements in its body: f g d. Several such lists are several list blocks.'],
+];
 
 /** API formats, keyed by settings.format. */
 VP.FORMATS = {
@@ -89,6 +128,7 @@ VP.DEFAULT_SETTINGS = {
   maxSide: 2000,
   figurePrompt: VP.FIGURE_PROMPT,
   figureThinking: false,
+  figureCheck: true, // compare the edges of a graph with the image in a second, thinking request
   embedAction: 'below',
   pasteMath: true,
   fixOnPaste: false,
@@ -246,7 +286,7 @@ VP.isTruncated = function isTruncated(format, json) {
 };
 
 /** Seconds to wait for an answer before giving up. */
-VP.TIMEOUT = { direct: 90, figure: 180, think: 240 };
+VP.TIMEOUT = { direct: 90, figure: 180, think: 240, check: 30 };
 
 /** Seconds without an answer after which a backup model is asked as well. */
 VP.SLOW = { detect: 6, text: 12, figure: 20, think: 90 };
@@ -913,7 +953,8 @@ const FIGURE_BLOCK = /^(?:figure|panel|array|table|tree|graph|list|chains|plot|s
 
 /** The prompt for a figure: the instruction, then Figure Suite's own syntax reference. */
 VP.figurePrompt = function figurePrompt(instruction, reference) {
-  return `${instruction || VP.FIGURE_PROMPT}\n\n# Figure Suite syntax reference\n\n${reference}`;
+  const rules = instruction && instruction !== VP.FIGURE_PROMPT ? instruction : [VP.FIGURE_PROMPT, ...VP.FIGURE_EXTRAS.filter(([word]) => String(reference).includes(word)).map(([, rule]) => `- ${rule}`)].join('\n');
+  return `${rules}\n\n# Figure Suite syntax reference\n\n${reference}`;
 };
 
 /** A second request when Figure Suite found errors in the first answer. */
@@ -925,7 +966,7 @@ VP.figureRetryPrompt = function figureRetryPrompt(instruction, reference, source
 
 const DOUBLED_TEX = /\\\\(?=(?:text(?:bf|sc)?|mathbb|mathcal|frac|sqrt|overline|hat|tilde|vec|langle|rangle|lceil|rceil|lfloor|rfloor|infty|leq?|geq?|neq?|in|cup|cap|cdots?|ldots|land|lor|neg|to|rightarrow|leftarrow|leftrightarrow|uparrow|downarrow|nwarrow|forall|exists|alpha|beta|gamma|delta|epsilon|varepsilon|theta|lambda|mu|pi|rho|sigma|tau|phi|varphi|omega|Delta|Gamma|Sigma|Omega|Theta|lg|log|min|max)(?![A-Za-z])|\})/g;
 
-const TREE_WORD = /^(?:circle|box|tri|triangle|none|point|ellipse|thick|bold|dashed|dotted|noedge|loop|double|gray-edge|white|light|shade|gray|dark|black|red|pink|blue|lightblue|green|lightgreen|yellow|orange|tan|purple|#[0-9a-f]{3,6}|\w+=.*|\/\/.*)$/i;
+const TREE_WORD = /^(?:circle|box|tri|triangle|none|point|ellipse|thick|bold|dashed|dotted|noedge|loop|hl|double|gray-edge|white|light|shade|gray|dark|black|red|pink|blue|lightblue|green|lightgreen|yellow|orange|tan|purple|#[0-9a-f]{3,6}|\w+=.*|\/\/.*)$/i;
 
 /** \forall x box -> "\forall x" box: the words before the first flag are the label. */
 function quoteTreeLabel(line) {
@@ -967,8 +1008,16 @@ function repairFigureLine(source, state) {
   // A command with a doubled backslash; right after a word it is a line break and the command.
   const out = line.replace(/([\w)\]])\\\\(?=\{)/g, '$1\\\\\\')
     .replace(DOUBLED_TEX, (m, at, all) => (all[at + 2] !== '}' && /[\w)}\]]/.test(all[at - 1] || '') ? '\\\\\\' : '\\'));
+  if (state.block === 'array') return out.replace(/(^|\s)_ (light|shade|gray|dark|black)(?=\s|$)/g, '$1_@$2');
   if (state.block === 'tree') return quoteTreeLabel(out);
   if (state.block !== 'graph') return out;
+  // 'text (2,0) "S"' is meant as a label in the drawing, 'text "…"' as a remark below it
+  const text = out.match(/^(\s+)text\s+(?:(\([^()]*\))\s*)?("[^"]*")(.*)$/);
+  if (text) {
+    if (text[2]) return `${text[1]}note${++state.notes} ${text[2]} ${text[3]} none`;
+    state.after.push(`text ${text[3]}`);
+    return null;
+  }
   // An edge label has no left or right; "swap" and "bend" are for that.
   if (/\s(?:->|<-|--|<->)\s/.test(out)) return out.replace(/(\s"[^"]*")\s+(?:left|right)(?=\s|$)/, '$1');
   const node = out.match(/^(\s+)(\S+)(\s+\([^()]*\))(.*)$/);
@@ -988,6 +1037,74 @@ function repairFigureLine(source, state) {
   return node[1] + node[2] + node[3] + rest;
 }
 
+const GREEK_LEAF = /^(\s+)("?)(\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta))\2$/;
+
+/**
+ * Trees: a "_" that has children is a node without a label; a Greek letter at the end of a
+ * branch is a subtree without an outline; a lone child of a search tree or heap gets the
+ * empty slot that puts it on its side.
+ */
+function repairTrees(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i]);
+    if (!/^tree\b/.test(lines[i])) continue;
+    let end = i + 1;
+    while (end < lines.length && !/^\S/.test(lines[end])) end++;
+    out.push(...repairTree(lines.slice(i + 1, end), /\sshape=/.test(lines[i])));
+    i = end - 1;
+  }
+  return out;
+}
+
+function repairTree(body, shaped) {
+  const indent = (l) => l.match(/^\s*/)[0].length;
+  const nodes = [];
+  const stack = [];
+  body.forEach((text, i) => {
+    if (!text.trim() || /^\s+(?:level|shade|color):/.test(text) || /^\s*(?:\/\/|%)/.test(text)) return;
+    const node = { i, text, depth: indent(text), kids: [] };
+    while (stack.length && stack[stack.length - 1].depth >= node.depth) stack.pop();
+    node.parent = stack[stack.length - 1] || null;
+    if (node.parent) node.parent.kids.push(node);
+    stack.push(node);
+    nodes.push(node);
+  });
+  const out = body.slice();
+  const plain = nodes.some((n) => /^\s+"?\w/.test(n.text));
+  for (const n of nodes) {
+    if (/^\s+_(?=\s|$)/.test(n.text) && (n.kids.length || /^\s+_ +(?:circle|box|ellipse|point)\b/.test(n.text))) {
+      n.slot = false;
+      out[n.i] = n.text.replace('_', '""');
+    } else n.slot = /^\s+_\s*$/.test(n.text);
+    if (!shaped && plain && n.parent && !n.kids.length) out[n.i] = out[n.i].replace(GREEK_LEAF, '$1$2$3$2 none');
+  }
+  const value = (n) => { const m = n.text.match(/^\s+"?(-?\d+(?:\.\d+)?)"?(?:@\w+)?(?=\s|$)/); return m ? Number(m[1]) : NaN; };
+  const real = nodes.filter((n) => !n.slot);
+  real.forEach((n) => { n.v = value(n); n.own = n.kids.filter((k) => !k.slot); });
+  const lone = real.filter((n) => n.own.length === 1 && n.kids.length === 1);
+  if (!lone.length || real.some((n) => Number.isNaN(n.v) || n.kids.length > 2) || !real.some((n) => n.own.length === 2)) return out;
+  const all = (n) => n.own.flatMap((k) => [k.v, ...all(k)]);
+  const search = real.every((n) => (n.kids.length === 2
+    ? (n.kids[0].slot || [n.kids[0].v, ...all(n.kids[0])].every((v) => v <= n.v)) && (n.kids[1].slot || [n.kids[1].v, ...all(n.kids[1])].every((v) => v >= n.v))
+    : [1, -1].some((side) => all(n).every((v) => (v - n.v) * side >= 0))));
+  const heap = lone.length === 1 && !lone[0].own[0].kids.length && [1, -1].some((side) => real.every((n) => n.own.every((k) => (n.v - k.v) * side >= 0)));
+  if (!search && !heap) return out;
+  for (const n of lone) {
+    const kid = n.own[0];
+    const slot = `${' '.repeat(kid.depth)}_`;
+    if (search && kid.v === n.v) continue;
+    if (search && kid.v > n.v) out[kid.i] = `${slot}\n${out[kid.i]}`;
+    else {
+      // after the whole subtree of the child
+      let last = kid;
+      while (last.kids.length) last = last.kids[last.kids.length - 1];
+      out[last.i] += `\n${slot}`;
+    }
+  }
+  return out;
+}
+
 /** How bad a list of Figure Suite problems is: any error outweighs warnings. */
 VP.problemScore = (problems) => problems.reduce((n, e) => n + (e.warn ? 1 : 100), 0);
 
@@ -999,16 +1116,24 @@ VP.normalizeFigureSource = function normalizeFigureSource(text) {
   const lines = s.split('\n');
   const first = lines.findIndex((l) => FIGURE_BLOCK.test(l));
   if (first < 0) return '';
-  const state = { block: '' };
+  const state = { block: '', notes: 0, after: [] };
   const out = [];
   for (const l of lines.slice(first)) {
     // "index: none" would label the first cell "none"; the switch belongs on the header
-    if (/^\s+index\s*[:=]\s*none\s*$/.test(l)) {
+    const index = l.match(/^\s+index\s*[:=]\s*(none|above|below|left|right)\s*$/);
+    if (index) {
       const k = out.map((x) => /^array\b/.test(x)).lastIndexOf(true);
-      if (k >= 0 && !/\sindex=/.test(out[k])) out[k] += ' index=none';
-    } else out.push(repairFigureLine(l.replace(/\s+$/, ''), state));
+      if (k >= 0 && !/\sindex=/.test(out[k])) out[k] += ` index=${index[1]}`;
+      if (k >= 0 && /left|right/.test(index[1]) && !/\svertical\b/.test(out[k])) out[k] += ' vertical';
+      continue;
+    }
+    // text written inside a graph goes below it
+    if (/^\S/.test(l)) out.push(...state.after.splice(0));
+    const fixed = repairFigureLine(l.replace(/\s+$/, ''), state);
+    if (fixed != null) out.push(fixed);
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  out.push(...state.after);
+  return repairTrees(out).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 };
 
 /* ------------------------------------------------------------------ */
@@ -1072,7 +1197,7 @@ const KIND_HINTS = {
   markdown: 'mostly words, formulas, program code, derivations, proofs or tables (truth tables and Karnaugh maps too), including slides that have sentences or formulas next to a drawing',
   pseudocode: 'an algorithm written as pseudocode (CLRS style, LaTeX algorithmic, numbered steps with if/while/for). Real program code in a language like Python or C is text',
   figure: 'a diagram made only of simple abstract parts: circles or boxes with short labels joined by lines or arrows (tree, graph, automaton, state diagram, flowchart, neural network, linked list, Hasse diagram, mapping between sets), rows of cells (array, stack, queue, heap), a Venn diagram, a timeline, or a plain function plot',
-  picture: 'any other drawing: logic gates, flip-flops, registers, circuits and timing waveforms, physics, geometry, optics, biology or chemistry illustrations, field lines, vectors, 3-D objects, maps, photos, icons, book covers, scatter plots and data charts',
+  picture: 'any other drawing: logic gates, flip-flops, registers, circuits and timing waveforms, physics, geometry, optics, biology or chemistry illustrations, field lines, vectors, 3-D objects, maps, photos, icons, book covers, scatter plots and data charts; also boxes or records nested inside other boxes with pointers between them, polygons and point sets in the plane, irregular blobs with points inside, and strips of different lengths aligned under each other',
 };
 
 /** kinds: the modes on offer, e.g. ['markdown', 'pseudocode', 'figure', 'picture']. */

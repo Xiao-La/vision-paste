@@ -341,3 +341,24 @@ eq(N('```java\nString s = "\\in";\n```\na'), '```java\nString s = "\\in";\n```\n
 eq(N('a\n\n![ripple](image)\n\nb ![x](https://a.b/c.png)'), 'a\n\n*[figure]*\n\nb ![x](https://a.b/c.png)', 'an invented image link becomes the figure mark');
 
 eq(N('when $A \\cap B = $ for $i$, not $5 and $6'), 'when $A \\cap B =$ for $i$, not $5 and $6', 'a space before the closing $ is trimmed in math only');
+
+eq(figureOf('tree\n  2\n    5\n      7'), 'tree\n  2\n    5\n      7', 'a tree without a fork does not tell its sides');
+eq(figureOf('tree\n  15\n    6\n      3\n      7\n        13\n          9\n    18'), 'tree\n  15\n    6\n      3\n      7\n        _\n        13\n          9\n          _\n    18', 'a lone child of a search tree is put on its side');
+eq(figureOf('tree\n  16\n    14\n      8\n      7\n        1\n    10\n      9\n      3'), 'tree\n  16\n    14\n      8\n      7\n        1\n        _\n    10\n      9\n      3', 'the last child in a heap goes left');
+eq(figureOf('tree\n  4\n    3\n      2\n        1\n    2\n    1'), 'tree\n  4\n    3\n      2\n        1\n    2\n    1', 'a recursion tree stays as it is');
+eq(figureOf('tree\n  y black\n    x\n      \\alpha\n      \\beta\n    \\gamma'), 'tree\n  y black\n    x\n      \\alpha none\n      \\beta none\n    \\gamma none', 'Greek letters below a node are subtrees without an outline');
+eq(figureOf('tree\n  _\n    _\n    _ box'), 'tree\n  ""\n    _\n    "" box', 'an empty slot with children is a node without a label');
+eq(figureOf('tree\n  a b hl'), 'tree\n  "a b" hl', 'hl is an option, not part of the label');
+eq(figureOf('array A\n  index=left\n  _ gray 3'), 'array A index=left vertical\n  _@gray 3', 'index on its own line, and a shaded empty cell');
+eq(figureOf('graph\n  a -> b\n  text (2,0) "S" gray\n  text "note" below\n  b -> c\narray A\n  1'), 'graph\n  a -> b\n  note1 (2,0) "S" none\n  b -> c\ntext "note"\narray A\n  1', 'text inside a graph');
+
+const chain = (n) => `graph\n${Array.from({ length: n }, (_, i) => `  a${i} -> a${i + 1} "x -- y"`).join('\n')}`;
+eq([6, 7, 18, 19].map((n) => VP.needsCheck(chain(n))).join(), 'false,true,true,false', 'graphs with 7 to 18 edges are checked');
+eq(VP.needsCheck(chain(9).replace('graph', 'tree')), false, 'trees are not');
+eq(VP.sameGraphs(chain(9), chain(8)), true, 'a check may drop an edge');
+eq(VP.sameGraphs(chain(9), chain(3)), false, 'but not most of the drawing');
+eq(VP.sameGraphs(chain(9), `${chain(9)}\narray A\n  1`), false, 'nor add a block');
+
+eq(VP.figurePrompt(VP.FIGURE_PROMPT, 'a -> b hl') === VP.figurePrompt('', 'a -> b hl'), true, 'the default prompt gets the rules for newer syntax');
+eq(VP.figurePrompt('', 'a -> b hl').includes('broad coloured ring') && !VP.figurePrompt('', 'nothing').includes('broad coloured ring'), true, 'only when the installed Figure Suite knows it');
+eq(VP.figurePrompt('Draw it.', 'a -> b hl').includes('broad coloured ring'), false, 'a prompt of your own stays as written');

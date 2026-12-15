@@ -57,7 +57,7 @@ $$
 - **figure**: a diagram that is the whole image, such as a tree, graph, array or automaton → Figure Suite's panel, offered only when Figure Suite 1.2.0 or later is enabled;
 - **picture**: a photo, circuit, physics or geometry drawing, map or data chart, which text cannot replace → pasted as an ordinary image into your attachment folder (an image already in a note stays as it is).
 
-The notice says what it decided; if it guessed wrong, run the specific command instead. If redrawing a figure fails, the screenshot is pasted as an image, so it is not lost.
+The notice says what it decided; if it guessed wrong, run the specific command instead. If redrawing a figure fails, or Figure Suite reports errors in the result, the screenshot is pasted as an image, so it is not lost.
 
 When a slide mixes text with a drawing, the text is transcribed and the drawing's place is marked *[figure]*.
 
@@ -111,7 +111,7 @@ tree
 
 Compare the preview with your screenshot, fix anything that is off, and press **Insert**: the figure is saved as a PNG or SVG and embedded at the cursor, and you can reopen it later like any Figure Suite figure. Common slips in the model's source are corrected automatically, and if Figure Suite still reports problems, the model is asked once more with the messages.
 
-Treat the result as a draft. Trees, arrays and tables usually come out right; in dense graphs check edge directions and weights. **Let the model think first** (off by default) can help there, but takes much longer, and some models think until they run out of time; the figure is then asked for once more without thinking. It is sent as Anthropic `thinking` or Gemini `thinkingConfig`, while OpenAI-compatible APIs decide through the model you pick.
+Treat the result as a draft. Trees, arrays and tables usually come out right; in dense graphs check edge directions and weights. A graph with 7 to 18 edges is therefore compared with the image a second time, with thinking, which usually takes 5–20 seconds and at most 30; click the notice to skip it, or turn off **Check the edges of graphs**. Highlighted edges, cuts and paths drawn as curves, wavy paths and linked-list sets need Figure Suite 1.4.0 or later; with an older version they are drawn as plain edges and lists. **Let the model think first** (off by default) can help there, but takes much longer, and some models think until they run out of time; the figure is then asked for once more without thinking. It is sent as Anthropic `thinking` or Gemini `thinkingConfig`, while OpenAI-compatible APIs decide through the model you pick.
 
 ## Pasting from AI chats
 
@@ -154,6 +154,7 @@ Code blocks, inline code and front matter are never changed, and nothing happens
 | Pseudocode prompt | The same for **Paste clipboard image as pseudocode**: which `algorithmicx` commands to use and how to write names, calls and constants. |
 | Figure prompt | The instruction for **Paste clipboard image as figure**. Figure Suite's syntax reference is appended automatically. |
 | Let the model think first | For figures; off by default. |
+| Check the edges of graphs | On by default: a graph with 7 to 18 edges is compared with the image once more, with thinking, for at most 30 seconds; click the notice to skip it. Trees, arrays and lists are not affected. |
 | Images already in a note | For **Transcribe image at cursor**: keep the image and put the result below it (default), or replace the image. |
 
 The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` and `$$`, `$ x $` becomes `$x$` (Obsidian does not render the padded form), a code fence around the whole answer and `<think>` blocks are removed, `|` inside table formulas is written so that it does not split the cell, and page layout tags are dropped.
