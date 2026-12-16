@@ -353,8 +353,8 @@ eq(figureOf('array A\n  index=left\n  _ gray 3'), 'array A index=left vertical\n
 eq(figureOf('graph\n  a -> b\n  text (2,0) "S" gray\n  text "note" below\n  b -> c\narray A\n  1'), 'graph\n  a -> b\n  note1 (2,0) "S" none\n  b -> c\ntext "note"\narray A\n  1', 'text inside a graph');
 
 const chain = (n) => `graph\n${Array.from({ length: n }, (_, i) => `  a${i} -> a${i + 1} "x -- y"`).join('\n')}`;
-eq([6, 7, 18, 19].map((n) => VP.needsCheck(chain(n))).join(), 'false,true,true,false', 'graphs with 7 to 18 edges are checked');
-eq(VP.needsCheck(chain(9).replace('graph', 'tree')), false, 'trees are not');
+eq([chain(6), chain(7), chain(40), `${chain(9)}\narray A\n  1`, 'tree\n  1\n    2', 'text "a"'].map((x) => String(VP.checkKind(x))).join(), 'drawing,edges,edges,drawing,drawing,null', 'graphs are checked by their edges, the rest by the drawing');
+eq(VP.figureParts('graph\n  a -> b -- c "x -> y"\n  rank: a -> b\ntree\n  1').edges, 2, 'edges in labels and directives do not count');
 eq(VP.sameGraphs(chain(9), chain(8)), true, 'a check may drop an edge');
 eq(VP.sameGraphs(chain(9), chain(3)), false, 'but not most of the drawing');
 eq(VP.sameGraphs(chain(9), `${chain(9)}\narray A\n  1`), false, 'nor add a block');
@@ -362,3 +362,19 @@ eq(VP.sameGraphs(chain(9), `${chain(9)}\narray A\n  1`), false, 'nor add a block
 eq(VP.figurePrompt(VP.FIGURE_PROMPT, 'a -> b hl') === VP.figurePrompt('', 'a -> b hl'), true, 'the default prompt gets the rules for newer syntax');
 eq(VP.figurePrompt('', 'a -> b hl').includes('broad coloured ring') && !VP.figurePrompt('', 'nothing').includes('broad coloured ring'), true, 'only when the installed Figure Suite knows it');
 eq(VP.figurePrompt('Draw it.', 'a -> b hl').includes('broad coloured ring'), false, 'a prompt of your own stays as written');
+
+// slips that cost whole figures
+eq(figureOf('figure cols=2\npanel (a) caption\ngraph unit=50\ns (0,0) "0" black\ns -> b 0\n</br>'), 'figure cols=2\npanel (a)\ngraph unit=50\n  s (0,0) "0" black\n  s -> b 0', 'a body without indentation, the word caption, a stray tag');
+eq(figureOf('array S\n  size=14\n  15 6 2\n  ptr: S.top=3 i=1 Q.\\text{head}=2 below'), 'array S size=14\n  15 6 2\n  ptr: S.top 3 i=1 Q.\\text{head} 2 below', 'options on their own line, pointer names with a dot');
+eq(figureOf('array A index=above\n  _ 2 4 _\n  index: 9 10\n  shade: 9..10 gray'), 'array A index=above start=8\n  _ 2 4 _\n  shade: 9..10 gray', 'printed indices become the indices');
+eq(figureOf('array A\n  2 4\n  index: 1 3'), 'array A\n  2 4\n  index: 1 3', 'other index labels stay');
+eq(figureOf('graph\n  n1 (0,0) "2" w=2 gray\n  n2 (1,0) "3" label=above=v\n  n1 left=x_1\n  n1 -- n2 11 right\n  above: n2 "P"'), 'graph\n  n1 (0,0) "2" gray left=x_1\n  n2 (1,0) "3" above=v above="P"\n  n1 -- n2 11', 'a node named twice, sides on edge labels, remarks as directives');
+eq(figureOf('tree\n  s "H"\n    "a" ... "b"\n    x edge=left\n    y edge=0\n  level: 0 1 hl=gray'), 'tree\n  "H" left=s\n    "a"\n    "\\cdots" none\n    "b"\n    x\n    y edge=0\n  level: 0 1', 'tree lines with a name, several children, a side');
+eq(figureOf('table M\n  rows: a b\n  cols: 1 2\n  1 2\n  3 4\n  shade: (0,0) (1,1) lightgray\nlink\n  M[(1,2)] -> M[(2,1)] hl=gray'), 'table M\n  rows: a b\n  cols: 1 2\n  1 2\n  3 4\n  shade: (1,1) (2,2) light\nlink\n  M[1,2] -> M[2,1] color=gray', 'table cells counted from 0');
+eq(figureOf('text "\\\\text{Total: } \\\\Theta(n^2)"\narray A\n  1'), 'text "\\text{Total: } \\Theta(n^2)" math\narray A\n  1', 'a formula without $ in a text block');
+eq(figureOf('text "the list a_1 is sorted"\narray A\n  1'), 'text "the list a_1 is sorted"\narray A\n  1', 'words stay text');
+eq(figureOf('graph\n  a -> b hl=gray\n  group: a b gray\ngraph\n  a -> b\n  group: a b gray'), 'graph\n  a -> b hl=gray\n  group: a b light\ngraph\n  a -> b\n  group: a b gray', 'gray highlights stay visible on groups');
+eq(VP.applyHints('graph unit=50 r=16\n  a -> b', [{ line: 1, msg: 'graph r=16 is too small for the labels (they need about r=27)' }]), 'graph unit=50 r=27\n  a -> b', 'a complaint that names its cure');
+
+const two = VP.buildRequest({ format: 'anthropic', baseUrl: 'http://x/v1', model: 'm' }, [{ base64: 'A', mime: 'image/png' }, { base64: 'B', mime: 'image/png' }], 'p', { think: true, brief: true });
+eq([JSON.parse(two.body).messages[0].content.map((c) => c.type), JSON.parse(two.body).output_config], [['image', 'image', 'text'], { effort: 'low' }], 'two images, little effort');

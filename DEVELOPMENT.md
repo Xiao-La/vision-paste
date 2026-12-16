@@ -62,9 +62,15 @@ VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek
 - 解析时跳过 Anthropic 的 `thinking` 块和 Gemini 的 `thought` 部分。
 - 占位符带时间戳，结果返回时按文本查找替换，期间用户继续编辑不受影响；找不到就写入剪贴板。
 - 伪代码模式只换提示词和清理函数：`VP.normalizePseudocode` 取出代码块内的内容、按 `\begin{algorithm}` 拆成多个块（没有环境就自动包上），`VP.indentAlgorithmic` 按开/中/闭命令重新缩进（`\Case`/`\Default` 会先关掉上一个 case）。输出格式就是 Pseudocode Suite 保存的格式。
-- 粘贴为图：通过 `app.plugins.getPlugin('figure-suite').api`（Figure Suite 1.2.0 起提供，`version: 1`）拿到 `syntaxReference(lang)`、`check(source)`、`open(source)`。提示词 = 设置里的指令 + Figure Suite 的语法手册（约 17 KB），所以手册更新后这里自动跟上。`VP.normalizeFigureSource` 先修掉模型反复犯的写法错误（反斜杠写两遍、树标签没加引号、`graph box`、`index: none` 等）。`check` 报错误、或 30 秒内答完但有警告时，带着信息再问一次，取 `VP.problemScore` 更低的那个；开着“先思考”但超时或没有源码时，不思考再问一次。最后用 `open` 打开 Figure Suite 面板，由用户核对后 Insert。自动判断类型时如果仍有错误，就直接贴原图。
+- 粘贴为图：通过 `app.plugins.getPlugin('figure-suite').api`（Figure Suite 1.2.0 起提供，`version: 1`）拿到 `syntaxReference(lang)`、`check(source)`、`open(source)`。提示词 = 设置里的指令 + Figure Suite 的语法手册（约 17 KB），所以手册更新后这里自动跟上。`VP.normalizeFigureSource` 先修掉模型反复犯的写法错误（反斜杠写两遍、树标签没加引号、`graph box`、`index: none` 等）。`VP.applyHints` 按提示里给出的数值直接改（如 `graph r=`）。`check` 还有错误（或 30 秒内还有警告）时，带着信息最多再问三次（`VP.FIX_ROUNDS`），只在 `VP.problemScore` 更低时采用；开着“先思考”但超时或没有源码时，不思考再问一次。最后用 `open` 打开 Figure Suite 面板，由用户核对后 Insert。自动判断类型时如果仍有错误，就直接贴原图。
 - 新语法的规则放在 `VP.FIGURE_EXTRAS`：只有装着的 Figure Suite 的手册里出现对应写法时才加进提示词，用户自己改过的提示词不加。
-- 图的核对：`VP.needsCheck` 选出 7–18 条边的图，`checkFigure` 带思考核对一遍草稿，最多等 30 秒，超时、失败或点掉通知就用草稿。实测（2026-12-15，10 张难图各 3 次，上限当时是 45 条边）：边准确率 92.6% → 98.3%，高亮 89.5% → 97.3%；先思考再画约 99% 但要 12–30 秒、最长 106 秒。超过 18 条边的图大多 30 秒内想不完，所以不核对。放大图片没有帮助。
+- 图的对比：`VP.checkKind` 决定方式。全是 graph 且至少 7 条边：原图 + 源码，逐条核对连线（`VP.figureCheckPrompt`）；其他图：原图 + Figure Suite 渲染出的图 + 源码 + 语法手册（`VP.figureDrawingPrompt`，`output_config.effort: low`）；超过 18 条边的 graph 也用 low。Figure Suite 1.5.0 起（API 有 `render`，`open` 返回句柄）在面板打开后于后台进行（`compareInPanel`，上限 `VP.CHECK_SECONDS`）；更旧的版本只在打开面板前核对 7–18 条边的图（`compareFirst`，上限 `VP.CHECK_FIRST_SECONDS` = 45 秒）。
+- 实测（2026-12-16，DeepSeek V4.1 Flash）：
+  - 7–18 条边的图核对上限 30 / 45 / 60 秒，30 次里分别答完 24 / 28 / 30 次，多答完的里有真实更正。边准确率 93% → 99%。同样 10 张图，渲染图 + 源码 + 思考约 98%，但中位数 48 秒；渲染图 + 源码不思考约 2 秒、96%，在树和数组上改好 15 张、改坏 10 张，所以没有采用。
+  - 205 张（教材 180、课件 25）逐张人工判断，内容正确 / 小问题 / 明显错误：初稿 57 / 81 / 67，后台对比后 83 / 80 / 42（课件 12 / 10 / 3 → 15 / 9 / 1）；55 张变好，6 张变差。
+  - 仍有错误或警告的图：22 张（其中错误 7）→ 3 张（其中错误 1）；大部分靠 `normalizeFigureSource` 的固定修复。
+  - 对比的时间：单独请求多为 5–40 秒，8 个并发时中位数约 50 秒、九成在 110 秒内；约两成超时或被网关以 502 断开（约 85–115 秒处），保留初稿。
+  - 画不好、贴原图更合适的：金字塔表、时间表、嵌套记录、集合之间的映射、比较网络、超过 60 条边的图。
 - 请求都走 `VP.ask`（超时、重试、服务器拒绝思考开关时去掉重发、截断标记）；`requestUrl` 不能取消，超时只是不再等。填了备用模型时由 `VP.firstAnswer` 并发，主备都不再各自重试；备用模型胜出后 5 分钟内由它先答（`backupFirstUntil`）。
 - 默认提示词不写进 `data.json`（`VP.storedSettings`），更新插件就能用上新的；1.4.0 及以前会写进去，`VP.readSettings` 按指纹认出旧默认值并升级。以后改默认提示词不需要再加指纹。
 - 经路由组实测（2026-12-15，DeepSeek V4.1 Flash）：

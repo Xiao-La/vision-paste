@@ -71,19 +71,33 @@ VP.FIGURE_PROMPT = [
   '10. Output only the Figure Suite source: no explanations and no code fences.',
 ].join('\n');
 
-/**
- * Graphs whose edges are worth a second look: with a handful of edges the first answer is
- * right; beyond about 18 the model rarely finishes thinking within TIMEOUT.check.
- */
-VP.CHECK_EDGES = [7, 18];
-VP.needsCheck = function needsCheck(source) {
-  let graph = false;
+/** The second look at a figure: how long it may take in the open panel and before it, and how often complaints are sent back before that. */
+VP.CHECK_SECONDS = 150;
+VP.CHECK_FIRST_SECONDS = 45;
+VP.FIX_ROUNDS = 3;
+
+/** The blocks that draw something, by name, and how many edges the graphs have. */
+VP.figureParts = function figureParts(source) {
+  const blocks = [];
   let edges = 0;
   for (const line of String(source || '').split('\n')) {
-    if (/^\S/.test(line)) graph = /^graph\b/.test(line) && !/\bhasse\b/.test(line);
-    else if (graph && !/^\s+\w+:/.test(line)) edges += (line.replace(/"[^"]*"/g, '').match(/\s(?:<->|->|<-|--)\s/g) || []).length;
+    const head = line.match(/^(\w+)\b/);
+    if (head) { if (!/^(?:figure|panel|text|arrow|space|link)$/.test(head[1])) blocks.push(head[1]); }
+    else if (blocks[blocks.length - 1] === 'graph' && !/^\s+\w+:/.test(line)) {
+      edges += (line.replace(/"[^"]*"/g, '').match(/\s(?:<->|->|<-|--)\s/g) || []).length;
+    }
   }
-  return edges >= VP.CHECK_EDGES[0] && edges <= VP.CHECK_EDGES[1];
+  return { blocks, edges };
+};
+
+/**
+ * Which second look suits a figure: 'edges' compares the source of a graph with the image line by line;
+ * 'drawing' compares the drawing itself, which shows children on the wrong side, misplaced pointers and the like.
+ */
+VP.checkKind = function checkKind(source) {
+  const { blocks, edges } = VP.figureParts(source);
+  if (!blocks.length) return null;
+  return blocks.every((b) => b === 'graph') && edges >= 7 ? 'edges' : 'drawing';
 };
 
 /** Is `checked` still the same drawing: as many blocks, and about as many lines? */
@@ -99,6 +113,20 @@ VP.figureCheckPrompt = (source) => [
   'Then output the complete source with the wrong edges corrected, in the same syntax, and nothing else.',
   '',
   source,
+].join('\n');
+
+/** Ask for the drawing to be compared with the original; the request carries both images. */
+VP.figureDrawingPrompt = (source, problems, reference) => [
+  'The first image is the original figure. The second image is what Figure Suite, an Obsidian plugin, drew from the source below. Compare the two and correct the source so that the drawing shows the same content as the original.',
+  'Go through it once: is every part of the original there and nothing added? For every line or arrow, does it join the same two nodes, with the arrowhead at the same end, the same label and the same highlight? Are children on the same side, in the same order? Are cell values, pointers, notes and fills the same? Fonts, exact positions, sizes and shades do not matter. Do not fill nodes that are pale in the original.',
+  ...(problems.length ? [`Figure Suite reported these problems, fix them too:\n${problems.map((e) => `Line ${e.line}: ${e.msg}`).join('\n')}`] : []),
+  'Then output the complete corrected source in the same syntax and nothing else.',
+  '',
+  source,
+  '',
+  '# Figure Suite syntax reference',
+  '',
+  reference,
 ].join('\n');
 
 /** Rules for syntax that only newer versions of Figure Suite have: [text in the reference, rule]. */
@@ -142,7 +170,7 @@ VP.DEFAULT_SETTINGS = {
   maxSide: 2000,
   figurePrompt: VP.FIGURE_PROMPT,
   figureThinking: false,
-  figureCheck: true, // compare the edges of a graph with the image in a second, thinking request
+  figureCheck: true, // compare the figure with the image again, with thinking, while the panel is open
   embedAction: 'below',
   pasteMath: true,
   fixOnPaste: false,
@@ -196,10 +224,11 @@ VP.DIRECT_HINT = 'Answer right away, without deliberating or double-checking.';
 
 /**
  * Build the HTTP request for one image.
- * image: { base64, mime } (mime like 'image/png'). prompt: the instruction; defaults to settings.prompt.
+ * image: { base64, mime } (mime like 'image/png'), or several of them in an array. prompt: the instruction; defaults to settings.prompt.
  * opts.think: true asks the model to reason first (Anthropic thinking, Gemini thinkingConfig;
  * OpenAI-compatible APIs decide it through the model). false asks it not to, with the
  * format's switch and DIRECT_HINT. Left out: nothing is added.
+ * opts.brief: with think, ask for little effort (Anthropic's output_config).
  * opts.plain: leave the switches out, for servers and models that reject them.
  * Returns { url, headers, body } with body already a JSON string.
  */
@@ -207,6 +236,7 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
   const think = !!(opts && opts.think);
   const direct = !!opts && opts.think === false;
   const plain = !!(opts && opts.plain);
+  const images = [].concat(image);
   const base = VP.trimSlash(settings.baseUrl);
   const key = String(settings.apiKey || '').trim();
   const model = String(settings.model || '').trim();
@@ -224,11 +254,12 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
         model,
         max_tokens: think ? 24000 : 8192,
         ...(think && !plain ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
+        ...(think && !plain && opts.brief ? { output_config: { effort: 'low' } } : {}),
         ...(direct && !plain ? { thinking: { type: 'disabled' } } : {}),
         messages: [{
           role: 'user',
           content: [
-            { type: 'image', source: { type: 'base64', media_type: image.mime, data: image.base64 } },
+            ...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mime, data: im.base64 } })),
             { type: 'text', text: prompt },
           ],
         }],
@@ -246,7 +277,7 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
           role: 'user',
           parts: [
             { text: prompt },
-            { inline_data: { mime_type: image.mime, data: image.base64 } },
+            ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.base64 } })),
           ],
         }],
         ...(think && !plain ? { generationConfig: { thinkingConfig: { thinkingBudget: 12000 } } } : {}),
@@ -268,7 +299,7 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
         role: 'user',
         content: [
           { type: 'text', text: prompt },
-          { type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.base64}` } },
+          ...images.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.base64}` } })),
         ],
       }],
     }),
@@ -300,7 +331,7 @@ VP.isTruncated = function isTruncated(format, json) {
 };
 
 /** Seconds to wait for an answer before giving up. */
-VP.TIMEOUT = { direct: 90, figure: 180, think: 240, check: 30 };
+VP.TIMEOUT = { direct: 90, figure: 180, think: 240 };
 
 /** Seconds without an answer after which a backup model is asked as well. */
 VP.SLOW = { detect: 6, text: 12, figure: 20, think: 90 };
@@ -358,6 +389,10 @@ VP.ask = async function ask(send, wait, settings, image, prompt, opts) {
         problem = new Error('The model returned no text.');
       } else {
         problem = new Error(VP.describeError(res.status, res.json, res.text));
+        if ((res.status === 400 || res.status === 422) && o.brief) {
+          o.brief = false; // a model without effort levels can still think
+          continue;
+        }
         if ((res.status === 400 || res.status === 422) && !o.plain && o.think !== undefined) {
           o.plain = true;
           continue;
@@ -978,7 +1013,7 @@ VP.figureRetryPrompt = function figureRetryPrompt(instruction, reference, source
     + `# Problems Figure Suite reported\n\n${list}\n\nLook at the image again and output the corrected source only.`;
 };
 
-const DOUBLED_TEX = /\\\\(?=(?:text(?:bf|sc)?|mathbb|mathcal|frac|sqrt|overline|hat|tilde|vec|langle|rangle|lceil|rceil|lfloor|rfloor|infty|leq?|geq?|neq?|in|cup|cap|cdots?|ldots|land|lor|neg|to|rightarrow|leftarrow|leftrightarrow|uparrow|downarrow|nwarrow|forall|exists|alpha|beta|gamma|delta|epsilon|varepsilon|theta|lambda|mu|pi|rho|sigma|tau|phi|varphi|omega|Delta|Gamma|Sigma|Omega|Theta|lg|log|min|max)(?![A-Za-z])|\})/g;
+const DOUBLED_TEX = /\\\\(?=(?:text(?:bf|sc)?|mathbb|mathcal|frac|sqrt|overline|hat|tilde|vec|langle|rangle|lceil|rceil|lfloor|rfloor|infty|leq?|geq?|neq?|in|cup|cap|cdots?|ldots|land|lor|neg|to|rightarrow|leftarrow|leftrightarrow|uparrow|downarrow|nwarrow|forall|exists|alpha|beta|gamma|delta|epsilon|varepsilon|theta|lambda|mu|pi|rho|sigma|tau|phi|varphi|omega|Delta|Gamma|Sigma|Omega|Theta|lg|log|min|max|sum|prod|equiv|approx|times|left|right|Phi|Pi|Psi|Lambda|textit|textrm|mathrm|vdots|ddots|emptyset|dots|pmod|bmod)(?![A-Za-z])|[{}])/g;
 
 const TREE_WORD = /^(?:circle|box|tri|triangle|none|point|ellipse|thick|bold|dashed|dotted|noedge|loop|hl|double|gray-edge|white|light|shade|gray|dark|black|red|pink|blue|lightblue|green|lightgreen|yellow|orange|tan|purple|#[0-9a-f]{3,6}|\w+=.*|\/\/.*)$/i;
 
@@ -1010,20 +1045,95 @@ function knownColours(line, words) {
     .replace(words ? COLOUR_WORD : COLOUR_OPTION, (_, before, name) => before + COLOUR_NAMES[name.toLowerCase()]).slice(i ? 1 : 0))).join('');
 }
 
+/** A text block whose formula has no $ around it would show its commands as words. */
+function repairText(source) {
+  const line = source.replace(DOUBLED_TEX, '\\');
+  const m = line.match(/^text\s+"([^"]*)"(.*)$/);
+  if (!m || m[1].includes('$') || /\smath\b/.test(m[2]) || !/\\(?:[A-Za-z]+)|[\w})][_^][\w{]/.test(m[1])) return line;
+  // all of it a formula, with its words in \text{…}; or only the formula at its end or start
+  const bare = m[1].replace(/\\(?:text\w*|mbox|operatorname)\{[^}]*\}/g, '').replace(/\\[A-Za-z]+/g, '');
+  return /[A-Za-z]{3,}\s|\s[A-Za-z]{3,}/.test(bare) || /\\textsc/.test(m[1]) ? line : `text "${m[1]}" math${m[2].replace(/\s(?:bold|italic)\b/, '')}`;
+}
+
+/** Options for a node written after its line; false when the node is not known. */
+function addToNode(state, name, options) {
+  const at = state.nodes.get(name);
+  if (at === undefined) return false;
+  state.out[at] += options.replace(/\s+/g, ' ').replace(/ [wh]=[\d.]+/g, '');
+  return true;
+}
+
+function repairTreeLine(source) {
+  let line = source;
+  // a highlight belongs to an edge, not to the note of a level
+  if (/^\s+level:/.test(line)) return line.replace(/\s+hl(?:=\w+)?\s*$/, '');
+  line = line.replace(/\s[wh]=[\d.]+(?=\s|$)/g, '');
+  // "edge=left" says where the child hangs; as a label it would be printed
+  line = line.replace(/\sedge=(?:"?(?:left|right|below|above|down|\\_|_)"?)(?=\s|$)/, '');
+  // two children on one line, in one pair of quotes: "_@gray _@gray"
+  const pair = line.match(/^(\s+)"(_(?:@\w+)?) (_(?:@\w+)?)"$/);
+  if (pair) return `${pair[1]}${pair[2]}\n${pair[1]}${pair[3]}`;
+  // several children on one line: "a" … "b"
+  const row = line.match(/^(\s+)("[^"]*"(?:\s+(?:"[^"]*"|\.\.\.|\\[cl]?dots))+)$/);
+  if (row) return row[2].match(/"[^"]*"|\S+/g).map((t) => `${row[1]}${t[0] === '"' ? t : '"\\cdots" none'}`).join('\n');
+  // a name before the label, as in a graph
+  const named = line.match(/^(\s+)([A-Za-z]\w*) ("[^"]+")(.*)$/);
+  if (named && !/\sleft=/.test(named[4])) return `${named[1]}${named[3]} left=${named[2]}${named[4]}`;
+  return quoteTreeLabel(line);
+}
+
+/** Numbers written above the cells as "index:" are the indices themselves: start= makes shade and ptr count with them. */
+function repairIndex(line, state) {
+  const m = line.match(/^\s+index:\s+(-?\d+(?:\s+-?\d+)+)\s*$/);
+  const v = m && m[1].split(/\s+/).map(Number);
+  const k = state.out.map((x) => /^\w/.test(x)).lastIndexOf(true);
+  if (!v || v.some((n, i) => i && n !== v[i - 1] + 1) || v[0] < 0 || k < 0 || /\sstart=/.test(state.out[k])) return line;
+  const cells = (state.out.slice(k + 1).find((x) => !/^\s+\w+:/.test(x)) || '').trim().split(/\s+/);
+  const extra = cells.length - v.length;
+  // as many empty cells around the numbered ones stand for "…"
+  if (extra < 0 || extra % 2 || !cells.slice(0, extra / 2).concat(cells.slice(cells.length - extra / 2)).every((c) => /^(?:_|\.\.\.|\\[cl]?dots)(?:@\w+)?$/.test(c))) return line;
+  state.out[k] += ` start=${v[0] - extra / 2}`;
+  return null;
+}
+
+/** A gray highlight cannot be seen on a gray group: such groups become light. */
+VP.clearGroups = (source) => source.replace(/^graph\b.*(?:\n(?:[ \t].*)?)*/gm, (graph) => (/\shl=gr[ae]y\b/.test(graph)
+  ? graph.replace(/^(\s+group:.*\s)gr[ae]y\b/gm, '$1light') : graph));
+
+/** Answer the complaints that name their own cure. */
+VP.applyHints = function applyHints(source, problems) {
+  const lines = source.split('\n');
+  for (const p of problems) {
+    const r = /^graph r=\S+ is too small for the labels \(they need about r=(\d+)\)/.exec(p.msg || '');
+    if (r && lines[p.line - 1]) lines[p.line - 1] = lines[p.line - 1].replace(/\sr=[\d.]+/, ` r=${r[1]}`);
+  }
+  return lines.join('\n');
+};
+
 /** Slips that models make again and again in Figure Suite source, where the meaning is clear. */
 function repairFigureLine(source, state) {
   const head = source.match(/^(\w+)\b/);
-  const line = knownColours(source, !head && /^(?:tree|graph)$/.test(state.block));
+  const line = knownColours(source, !head && (/^(?:tree|graph)$/.test(state.block) || /^\s+(?:shade|color):/.test(source)));
   if (head) {
     state.block = head[1];
     // "graph box" names the block "box"; what is meant is the node shape
-    return /^(?:graph|tree)$/.test(head[1]) ? line.replace(/^(\w+) (box|circle|ellipse|none)(?=\s|$)/, '$1 shape=$2') : line;
+    if (/^(?:graph|tree)$/.test(head[1])) return line.replace(/^(\w+) (box|circle|ellipse|none)(?=\s|$)/, '$1 shape=$2');
+    return head[1] === 'text' ? repairText(line) : line;
   }
   // A command with a doubled backslash; right after a word it is a line break and the command.
   const out = line.replace(/([\w)\]])\\\\(?=\{)/g, '$1\\\\\\')
-    .replace(DOUBLED_TEX, (m, at, all) => (all[at + 2] !== '}' && /[\w)}\]]/.test(all[at - 1] || '') ? '\\\\\\' : '\\'));
-  if (state.block === 'array') return out.replace(/(^|\s)_ (light|shade|gray|dark|black)(?=\s|$)/g, '$1_@$2');
-  if (state.block === 'tree') return quoteTreeLabel(out);
+    .replace(DOUBLED_TEX, (m, at, all) => (all[at - 1] === '\\' ? m : !/[{}]/.test(all[at + 2]) && /[\w)}\]]/.test(all[at - 1] || '') ? '\\\\\\' : '\\'));
+  if (state.block === 'array') {
+    // "ptr: S.top=4": a name that is more than a word is written apart from its index
+    if (/^\s+ptr:/.test(out)) return out.replace(/(\s)("[^"]*"|[^\s="]*[^\s="\w][^\s="]*)=(\d+)(?=\s|$)/g, '$1$2 $3');
+    return repairIndex(out.replace(/(^|\s)_ (light|shade|gray|dark|black)(?=\s|$)/g, '$1_@$2'), state);
+  }
+  if (state.block === 'tree') return repairTreeLine(out);
+  // cells counted from 0 where the rows and columns count from 1
+  if (state.block === 'table' && /^\s+shade:.*\(0,|^\s+shade:.*,0\)/.test(out) && /\n\s+(?:rows|cols):/.test(`\n${state.out.slice(-12).join('\n')}`)) {
+    return out.replace(/\((\d+),(\d+)\)/g, (_, r, c) => `(${+r + 1},${+c + 1})`);
+  }
+  if (state.block === 'link') return out.replace(/\[\((\d+),\s*(\d+)\)\]/g, '[$1,$2]').replace(/\shl=(\w+)/, ' color=$1').replace(/\shl(?=\s|$)/, ' thick');
   if (state.block !== 'graph') return out;
   // 'text (2,0) "S"' is meant as a label in the drawing, 'text "…"' as a remark below it
   const text = out.match(/^(\s+)text\s+(?:(\([^()]*\))\s*)?("[^"]*")(.*)$/);
@@ -1032,10 +1142,21 @@ function repairFigureLine(source, state) {
     state.after.push(`text ${text[3]}`);
     return null;
   }
+  // "above: a "text"": a remark about a node, as if it were a directive
+  const about = out.match(/^(\s+)(above|below|left|right):\s*(\S+)\s+("[^"]*")/);
+  if (about) return addToNode(state, about[3], ` ${about[2]}=${about[4]}`) ? null : out;
   // An edge label has no left or right; "swap" and "bend" are for that.
-  if (/\s(?:->|<-|--|<->)\s/.test(out)) return out.replace(/(\s"[^"]*")\s+(?:left|right)(?=\s|$)/, '$1');
+  if (/\s(?:->|<-|--|<->)\s/.test(out)) {
+    return out.replace(/(\s(?:"[^"]*"|-?[\w./\\]+))\s+(?:left|right|above|below)(?=\s|$)/, (all, label, at) => (/(?:->|<-|--|<->)$/.test(out.slice(0, at)) ? all : label))
+      .replace(/\sedge=(?=["\w])/, ' label=');
+  }
+  // A node that is there already, with more options: they belong on its first line.
+  const more = out.match(/^\s+([\w']+)((?:\s+(?:[a-z]+(?:=(?:"[^"]*"|[^\s"]+))?))+)$/);
+  if (more && state.nodes.has(more[1]) && addToNode(state, more[1], more[2])) return null;
   const node = out.match(/^(\s+)(\S+)(\s+\([^()]*\))(.*)$/);
   if (!node || node[2].endsWith(':')) return out;
+  node[4] = node[4].replace(/\slabel=(?=(?:above|below|left|right)=)/, ' ').replace(/\s[wh]=[\d.]+(?=\s|$)/g, '');
+  if (!state.nodes.has(node[2])) state.nodes.set(node[2], state.out.length);
   // 'a (0,1) "a" left': a side without a note would replace the label
   let rest = node[4].replace(/\s(circle|box|ellipse|point|none|double)@(?=[\w#])/g, ' $1 ')
     .replace(/(\s\w+=(?:"[^"]*"|[^\s"@]+))@[\w#]+/g, '$1') // notes have no colour
@@ -1130,9 +1251,21 @@ VP.normalizeFigureSource = function normalizeFigureSource(text) {
   const lines = s.split('\n');
   const first = lines.findIndex((l) => FIGURE_BLOCK.test(l));
   if (first < 0) return '';
-  const state = { block: '', notes: 0, after: [] };
-  const out = [];
-  for (const l of lines.slice(first)) {
+  const state = { block: '', notes: 0, after: [], nodes: new Map(), out: [] };
+  const { out } = state;
+  for (let l of lines.slice(first)) {
+    if (/^\s*<\/?\w+\s*\/?>\s*$/.test(l)) continue; // a stray HTML tag
+    l = l.replace(/^(\s*panel\s.*\S)\s+caption\s*$/, '$1'); // the word from the reference, not from the image
+    // The body of a block without its indentation: every line of it would be an unknown block.
+    if (/^\S/.test(l) && !FIGURE_BLOCK.test(l) && /^(?:graph|tree|array|table|list|chains|plot)$/.test(state.block)
+      && !/^(?:%|\/\/|```)/.test(l)) l = `  ${l}`;
+    // An option of the block on a line of its own
+    const option = /^(?:array|list|chains|table|graph|tree)$/.test(state.block) && l.match(/^\s+((?:(?:size|w|h|r|unit|gap|start)=[\d.]+\s*)+)$/);
+    if (option) {
+      const k = out.map((x) => /^\w/.test(x)).lastIndexOf(true);
+      if (k >= 0 && out[k].startsWith(state.block)) out[k] += ` ${option[1].trim()}`;
+      continue;
+    }
     // "index: none" would label the first cell "none"; the switch belongs on the header
     const index = l.match(/^\s+index\s*[:=]\s*(none|above|below|left|right)\s*$/);
     if (index) {
@@ -1142,12 +1275,12 @@ VP.normalizeFigureSource = function normalizeFigureSource(text) {
       continue;
     }
     // text written inside a graph goes below it
-    if (/^\S/.test(l)) out.push(...state.after.splice(0));
+    if (/^\S/.test(l)) { out.push(...state.after.splice(0)); state.nodes.clear(); }
     const fixed = repairFigureLine(l.replace(/\s+$/, ''), state);
     if (fixed != null) out.push(fixed);
   }
   out.push(...state.after);
-  return repairTrees(out).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return VP.clearGroups(repairTrees(out).join('\n').replace(/\n{3,}/g, '\n\n').trim());
 };
 
 /* ------------------------------------------------------------------ */
@@ -1874,7 +2007,8 @@ class VisionPastePlugin extends Plugin {
     const order = Date.now() < this.backupFirstUntil ? [backup, main] : [main, backup];
     const answer = await VP.firstAnswer(...order.map((model) => async () => ({ model, ...(await ask(model, true)) })),
       wait, (opts && opts.slow) || VP.SLOW.text);
-    if (answer.model !== order[0]) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
+    // A failed comparison says nothing about quick requests.
+    if (answer.model !== order[0] && !(opts && opts.think)) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
     return answer;
   }
 
@@ -1886,7 +2020,6 @@ class VisionPastePlugin extends Plugin {
 
   /** Figure Suite source for an image, sent back once with what Figure Suite finds wrong in it. */
   async figureSource(api, image, progress) {
-    const thinkFirst = !!this.settings.figureThinking;
     const instruction = this.settings.figurePrompt || VP.FIGURE_PROMPT;
     const reference = api.syntaxReference('en');
     let think = !!this.settings.figureThinking;
@@ -1907,42 +2040,87 @@ class VisionPastePlugin extends Plugin {
     }
     if (!source) throw new Error('The model did not return figure source.');
     let problems = await api.check(source);
-    // Errors are always worth a second request, warnings only when the model is quick.
-    if (problems.some((e) => !e.warn) || (problems.length && Date.now() - started < 30000)) {
+    const better = async (text) => {
+      const next = VP.applyHints(text, await api.check(text));
+      return { next, left: await api.check(next) };
+    };
+    if (problems.length) ({ next: source, left: problems } = await better(source));
+    // Send the complaints back. Errors are always worth it, warnings only while the model is quick.
+    for (let round = 0; round < (think ? 1 : VP.FIX_ROUNDS) && problems.length; round++) {
+      if (!problems.some((e) => !e.warn) && Date.now() - started > 30000) break;
       progress.setMessage('Fixing the figure source…');
       try {
         const retry = await ask(VP.figureRetryPrompt(instruction, reference, source, problems));
-        const left = retry ? await api.check(retry) : null;
-        if (left && VP.problemScore(left) < VP.problemScore(problems)) { source = retry; problems = left; }
+        const { next, left } = retry ? await better(retry) : {};
+        if (left && VP.problemScore(left) < VP.problemScore(problems)) { source = next; problems = left; }
       } catch (err) {
-        console.warn('[vision-paste] keeping the first figure source:', err);
+        console.warn('[vision-paste] keeping the figure source as it is:', err);
+        break;
       }
     }
-    if (this.settings.figureCheck && !thinkFirst && VP.needsCheck(source)) {
-      const checked = await this.checkFigure(image, source, progress);
-      const left = checked ? await api.check(checked) : null;
-      if (left && VP.problemScore(left) <= VP.problemScore(problems)) { source = checked; problems = left; }
-    }
-    return { source, errors: problems.filter((e) => !e.warn) };
+    return { source, errors: problems.filter((e) => !e.warn), problems, thought: think };
   }
 
   /**
-   * Have the edges of a graph compared with the image, with thinking: the quick first answer gets
-   * about one edge in twelve wrong. Null when that takes too long, fails, or the user clicks the notice.
+   * Compare the figure with the image once more, with thinking: the quick first answer gets about one edge
+   * in fifteen wrong. Resolves to the corrected source ('' if the answer is of no use) or rejects.
    */
-  async checkFigure(image, source, progress) {
+  async compareFigure(api, image, source, problems, seconds) {
+    const opts = { think: true, seconds, slow: seconds };
+    const edges = VP.checkKind(source) === 'edges';
+    // The limit covers everything, also a second attempt after a server error and the backup model.
+    const ask = (images, prompt, more) => Promise.race([
+      this.askModel(images, prompt, Object.assign({}, opts, more)),
+      new Promise((_, reject) => window.setTimeout(() => reject(new Error('The comparison took too long.')), seconds * 1000)),
+    ]);
+    let answer;
+    // Dense graphs take too long to think through in full.
+    if (edges) answer = await ask(image, VP.figureCheckPrompt(source), { brief: VP.figureParts(source).edges > 18 });
+    else {
+      const png = await api.render(source, { maxSize: 1100 });
+      if (!png) return '';
+      const drawing = { base64: arrayBufferToBase64(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)), mime: 'image/png' };
+      answer = await ask([image, drawing], VP.figureDrawingPrompt(source, problems, api.syntaxReference('en')), { brief: true });
+    }
+    let checked = answer.truncated ? '' : VP.normalizeFigureSource(answer.text);
+    if (!checked) return '';
+    checked = VP.applyHints(checked, await api.check(checked));
+    if (edges && !VP.sameGraphs(source, checked)) return '';
+    return VP.problemScore(await api.check(checked)) <= VP.problemScore(problems) ? checked : '';
+  }
+
+  /**
+   * The comparison takes from 10 seconds to two minutes, so it runs while the panel is open and can be used.
+   * The panel takes the result over unless the user has changed the source by then.
+   * `panel` is the handle from Figure Suite's api.open.
+   */
+  async compareInPanel(api, panel, image, source, problems) {
+    if (!VP.checkKind(source)) return;
+    panel.status('Comparing with the image… You can already edit or insert the figure.');
+    let checked = '';
+    try {
+      checked = await this.compareFigure(api, image, source, problems, VP.CHECK_SECONDS);
+    } catch (err) {
+      console.warn('[vision-paste] keeping the unchecked figure:', err);
+    }
+    if (!checked) panel.status('The comparison with the image brought no result. Please check the figure yourself.');
+    else if (checked === source) panel.status('Compared with the image: nothing to correct.');
+    else if (!panel.propose(checked, 'Corrections from comparing with the image:') && panel.state() === 'saved') {
+      const notice = new Notice('Comparing with the image found corrections to the figure you inserted. Click to see the corrected version.', 15000);
+      (notice.messageEl || notice.noticeEl).addEventListener('click', () => api.open(checked), { once: true });
+    }
+  }
+
+  /** For Figure Suite before 1.5.0, whose open panel cannot be updated: check graphs first, for a shorter time. */
+  async compareFirst(api, image, source, problems, progress) {
+    if (VP.checkKind(source) !== 'edges' || VP.figureParts(source).edges > 18) return source;
     progress.setMessage('Comparing the edges with the image… Click to skip.');
-    let timer = 0;
     const skip = new Promise((resolve) => {
-      timer = window.setTimeout(() => resolve(''), VP.TIMEOUT.check * 1000);
       (progress.messageEl || progress.noticeEl).addEventListener('click', () => resolve(''), { once: true });
     });
-    const check = this.askModel(image, VP.figureCheckPrompt(source), { think: true, seconds: VP.TIMEOUT.check, slow: VP.TIMEOUT.check })
-      .then((answer) => (answer.truncated ? '' : VP.normalizeFigureSource(answer.text)))
+    const check = this.compareFigure(api, image, source, problems, VP.CHECK_FIRST_SECONDS)
       .catch((err) => { console.warn('[vision-paste] keeping the unchecked figure:', err); return ''; });
-    const checked = await Promise.race([check, skip]);
-    window.clearTimeout(timer);
-    return checked && VP.sameGraphs(source, checked) ? checked : null;
+    return (await Promise.race([check, skip])) || source;
   }
 
   /**
@@ -2078,7 +2256,13 @@ class VisionPastePlugin extends Plugin {
           new Notice(`Redrawing it as a figure failed, so the image was pasted as it is. ${err.message || err}`, 8000);
           return;
         }
-        const { source, errors } = result;
+        const { errors, problems, thought } = result;
+        let { source } = result;
+        const compare = s.figureCheck && !thought;
+        // Figure Suite 1.5.0 can take a correction while its panel is open; before that it has to come first.
+        if (compare && !api.render && !(errors.length && mode === 'auto' && blob)) {
+          source = await this.compareFirst(api, image, source, problems, progress);
+        }
         progress.hide();
         if (errors.length && mode === 'auto' && blob) {
           // What Figure Suite cannot draw is better off as the picture it was.
@@ -2096,7 +2280,8 @@ class VisionPastePlugin extends Plugin {
             editor.setCursor(editor.offsetToPos(loc.start));
           }
         }
-        await api.open(source);
+        const panel = await api.open(source);
+        if (compare && api.render && panel) this.compareInPanel(api, panel, image, source, problems);
         new Notice(errors.length
           ? `Figure source ready in ${secs()} s; Figure Suite reports ${errors.length} problem(s) to fix in the panel.`
           : `Figure source ready in ${secs()} s. Compare the preview with the image, then press Insert.`, 6000);
@@ -2305,9 +2490,9 @@ class VisionPasteSettingTab extends PluginSettingTab {
       .addToggle((t) => t.setValue(s.figureThinking).onChange(async (v) => { s.figureThinking = v; await save(); }));
 
     new Setting(containerEl)
-      .setName('Check the edges of graphs')
-      .setDesc('Graphs with 7 to 18 edges are compared with the image once more, with thinking, for at most 30 seconds. '
-        + 'In tests this raised the share of right edges from 92% to 98%. Click the notice to skip it. Trees, arrays and lists are not affected.')
+      .setName('Compare figures with the image')
+      .setDesc('After the figure opens in the panel, the drawing is compared with the image once more, with thinking, and corrected in place. '
+        + 'This goes on in the background for 10 seconds to 2½ minutes; you can edit or insert the figure meanwhile. It costs a second, longer request. Needs Figure Suite 1.5.0 or later.')
       .addToggle((t) => t.setValue(s.figureCheck).onChange(async (v) => { s.figureCheck = v; await save(); }));
 
     const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });

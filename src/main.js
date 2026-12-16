@@ -404,7 +404,8 @@ class VisionPastePlugin extends Plugin {
     const order = Date.now() < this.backupFirstUntil ? [backup, main] : [main, backup];
     const answer = await VP.firstAnswer(...order.map((model) => async () => ({ model, ...(await ask(model, true)) })),
       wait, (opts && opts.slow) || VP.SLOW.text);
-    if (answer.model !== order[0]) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
+    // A failed comparison says nothing about quick requests.
+    if (answer.model !== order[0] && !(opts && opts.think)) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
     return answer;
   }
 
@@ -416,7 +417,6 @@ class VisionPastePlugin extends Plugin {
 
   /** Figure Suite source for an image, sent back once with what Figure Suite finds wrong in it. */
   async figureSource(api, image, progress) {
-    const thinkFirst = !!this.settings.figureThinking;
     const instruction = this.settings.figurePrompt || VP.FIGURE_PROMPT;
     const reference = api.syntaxReference('en');
     let think = !!this.settings.figureThinking;
@@ -437,42 +437,87 @@ class VisionPastePlugin extends Plugin {
     }
     if (!source) throw new Error('The model did not return figure source.');
     let problems = await api.check(source);
-    // Errors are always worth a second request, warnings only when the model is quick.
-    if (problems.some((e) => !e.warn) || (problems.length && Date.now() - started < 30000)) {
+    const better = async (text) => {
+      const next = VP.applyHints(text, await api.check(text));
+      return { next, left: await api.check(next) };
+    };
+    if (problems.length) ({ next: source, left: problems } = await better(source));
+    // Send the complaints back. Errors are always worth it, warnings only while the model is quick.
+    for (let round = 0; round < (think ? 1 : VP.FIX_ROUNDS) && problems.length; round++) {
+      if (!problems.some((e) => !e.warn) && Date.now() - started > 30000) break;
       progress.setMessage('Fixing the figure source…');
       try {
         const retry = await ask(VP.figureRetryPrompt(instruction, reference, source, problems));
-        const left = retry ? await api.check(retry) : null;
-        if (left && VP.problemScore(left) < VP.problemScore(problems)) { source = retry; problems = left; }
+        const { next, left } = retry ? await better(retry) : {};
+        if (left && VP.problemScore(left) < VP.problemScore(problems)) { source = next; problems = left; }
       } catch (err) {
-        console.warn('[vision-paste] keeping the first figure source:', err);
+        console.warn('[vision-paste] keeping the figure source as it is:', err);
+        break;
       }
     }
-    if (this.settings.figureCheck && !thinkFirst && VP.needsCheck(source)) {
-      const checked = await this.checkFigure(image, source, progress);
-      const left = checked ? await api.check(checked) : null;
-      if (left && VP.problemScore(left) <= VP.problemScore(problems)) { source = checked; problems = left; }
-    }
-    return { source, errors: problems.filter((e) => !e.warn) };
+    return { source, errors: problems.filter((e) => !e.warn), problems, thought: think };
   }
 
   /**
-   * Have the edges of a graph compared with the image, with thinking: the quick first answer gets
-   * about one edge in twelve wrong. Null when that takes too long, fails, or the user clicks the notice.
+   * Compare the figure with the image once more, with thinking: the quick first answer gets about one edge
+   * in fifteen wrong. Resolves to the corrected source ('' if the answer is of no use) or rejects.
    */
-  async checkFigure(image, source, progress) {
+  async compareFigure(api, image, source, problems, seconds) {
+    const opts = { think: true, seconds, slow: seconds };
+    const edges = VP.checkKind(source) === 'edges';
+    // The limit covers everything, also a second attempt after a server error and the backup model.
+    const ask = (images, prompt, more) => Promise.race([
+      this.askModel(images, prompt, Object.assign({}, opts, more)),
+      new Promise((_, reject) => window.setTimeout(() => reject(new Error('The comparison took too long.')), seconds * 1000)),
+    ]);
+    let answer;
+    // Dense graphs take too long to think through in full.
+    if (edges) answer = await ask(image, VP.figureCheckPrompt(source), { brief: VP.figureParts(source).edges > 18 });
+    else {
+      const png = await api.render(source, { maxSize: 1100 });
+      if (!png) return '';
+      const drawing = { base64: arrayBufferToBase64(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)), mime: 'image/png' };
+      answer = await ask([image, drawing], VP.figureDrawingPrompt(source, problems, api.syntaxReference('en')), { brief: true });
+    }
+    let checked = answer.truncated ? '' : VP.normalizeFigureSource(answer.text);
+    if (!checked) return '';
+    checked = VP.applyHints(checked, await api.check(checked));
+    if (edges && !VP.sameGraphs(source, checked)) return '';
+    return VP.problemScore(await api.check(checked)) <= VP.problemScore(problems) ? checked : '';
+  }
+
+  /**
+   * The comparison takes from 10 seconds to two minutes, so it runs while the panel is open and can be used.
+   * The panel takes the result over unless the user has changed the source by then.
+   * `panel` is the handle from Figure Suite's api.open.
+   */
+  async compareInPanel(api, panel, image, source, problems) {
+    if (!VP.checkKind(source)) return;
+    panel.status('Comparing with the image… You can already edit or insert the figure.');
+    let checked = '';
+    try {
+      checked = await this.compareFigure(api, image, source, problems, VP.CHECK_SECONDS);
+    } catch (err) {
+      console.warn('[vision-paste] keeping the unchecked figure:', err);
+    }
+    if (!checked) panel.status('The comparison with the image brought no result. Please check the figure yourself.');
+    else if (checked === source) panel.status('Compared with the image: nothing to correct.');
+    else if (!panel.propose(checked, 'Corrections from comparing with the image:') && panel.state() === 'saved') {
+      const notice = new Notice('Comparing with the image found corrections to the figure you inserted. Click to see the corrected version.', 15000);
+      (notice.messageEl || notice.noticeEl).addEventListener('click', () => api.open(checked), { once: true });
+    }
+  }
+
+  /** For Figure Suite before 1.5.0, whose open panel cannot be updated: check graphs first, for a shorter time. */
+  async compareFirst(api, image, source, problems, progress) {
+    if (VP.checkKind(source) !== 'edges' || VP.figureParts(source).edges > 18) return source;
     progress.setMessage('Comparing the edges with the image… Click to skip.');
-    let timer = 0;
     const skip = new Promise((resolve) => {
-      timer = window.setTimeout(() => resolve(''), VP.TIMEOUT.check * 1000);
       (progress.messageEl || progress.noticeEl).addEventListener('click', () => resolve(''), { once: true });
     });
-    const check = this.askModel(image, VP.figureCheckPrompt(source), { think: true, seconds: VP.TIMEOUT.check, slow: VP.TIMEOUT.check })
-      .then((answer) => (answer.truncated ? '' : VP.normalizeFigureSource(answer.text)))
+    const check = this.compareFigure(api, image, source, problems, VP.CHECK_FIRST_SECONDS)
       .catch((err) => { console.warn('[vision-paste] keeping the unchecked figure:', err); return ''; });
-    const checked = await Promise.race([check, skip]);
-    window.clearTimeout(timer);
-    return checked && VP.sameGraphs(source, checked) ? checked : null;
+    return (await Promise.race([check, skip])) || source;
   }
 
   /**
@@ -608,7 +653,13 @@ class VisionPastePlugin extends Plugin {
           new Notice(`Redrawing it as a figure failed, so the image was pasted as it is. ${err.message || err}`, 8000);
           return;
         }
-        const { source, errors } = result;
+        const { errors, problems, thought } = result;
+        let { source } = result;
+        const compare = s.figureCheck && !thought;
+        // Figure Suite 1.5.0 can take a correction while its panel is open; before that it has to come first.
+        if (compare && !api.render && !(errors.length && mode === 'auto' && blob)) {
+          source = await this.compareFirst(api, image, source, problems, progress);
+        }
         progress.hide();
         if (errors.length && mode === 'auto' && blob) {
           // What Figure Suite cannot draw is better off as the picture it was.
@@ -626,7 +677,8 @@ class VisionPastePlugin extends Plugin {
             editor.setCursor(editor.offsetToPos(loc.start));
           }
         }
-        await api.open(source);
+        const panel = await api.open(source);
+        if (compare && api.render && panel) this.compareInPanel(api, panel, image, source, problems);
         new Notice(errors.length
           ? `Figure source ready in ${secs()} s; Figure Suite reports ${errors.length} problem(s) to fix in the panel.`
           : `Figure source ready in ${secs()} s. Compare the preview with the image, then press Insert.`, 6000);
@@ -835,9 +887,9 @@ class VisionPasteSettingTab extends PluginSettingTab {
       .addToggle((t) => t.setValue(s.figureThinking).onChange(async (v) => { s.figureThinking = v; await save(); }));
 
     new Setting(containerEl)
-      .setName('Check the edges of graphs')
-      .setDesc('Graphs with 7 to 18 edges are compared with the image once more, with thinking, for at most 30 seconds. '
-        + 'In tests this raised the share of right edges from 92% to 98%. Click the notice to skip it. Trees, arrays and lists are not affected.')
+      .setName('Compare figures with the image')
+      .setDesc('After the figure opens in the panel, the drawing is compared with the image once more, with thinking, and corrected in place. '
+        + 'This goes on in the background for 10 seconds to 2½ minutes; you can edit or insert the figure meanwhile. It costs a second, longer request. Needs Figure Suite 1.5.0 or later.')
       .addToggle((t) => t.setValue(s.figureCheck).onChange(async (v) => { s.figureCheck = v; await save(); }));
 
     const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });
