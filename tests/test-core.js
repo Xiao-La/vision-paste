@@ -378,3 +378,13 @@ eq(VP.applyHints('graph unit=50 r=16\n  a -> b', [{ line: 1, msg: 'graph r=16 is
 
 const two = VP.buildRequest({ format: 'anthropic', baseUrl: 'http://x/v1', model: 'm' }, [{ base64: 'A', mime: 'image/png' }, { base64: 'B', mime: 'image/png' }], 'p', { think: true, brief: true });
 eq([JSON.parse(two.body).messages[0].content.map((c) => c.type), JSON.parse(two.body).output_config], [['image', 'image', 'text'], { effort: 'low' }], 'two images, little effort');
+
+// a comparison that rebuilds the figure instead of correcting it
+{
+  const column = 'array A vertical index=none\n  329\n  355\n  436\n  457\n  657\n  720\n  shade: 1 gray';
+  eq(VP.bigChange(column, column.replace('shade: 1 gray', 'shade: 2 gray')), false, 'a small correction is no rebuild');
+  eq(VP.bigChange(column, 'array A vertical index=none\n  3 2 9\n  3 5 5\n  4 3 6\n  4 5 7\n  6 5 7\n  7 2 0\n  shade: 1 gray'), true, 'numbers lost: a rebuild');
+  eq(VP.bigChange('array\n  1 2\narray\n  3 4', 'graph\n  a\n  b\n  a -> b'), true, 'other blocks: a rebuild');
+  eq(VP.bigChange('graph\n  a\n  b\n  a -> b', 'graph\n  a\n  b\n  c\n  a -> b\n  b -> c\n  c -> a'), true, 'twice as long: a rebuild');
+  eq([VP.choice('B'), VP.choice('Drawing A misses a node, so: A'), VP.choice('neither')], ['B', 'A', ''], 'reads the chosen letter');
+}

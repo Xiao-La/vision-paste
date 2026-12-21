@@ -64,7 +64,7 @@ VP.FIGURE_PROMPT = [
   '3. Node shapes as drawn: rectangles are box (tree shape=box, or box on the node line), circles are circle, and labels without any outline are none (tree shape=none).',
   '4. Labels are TeX math: x_1, \\infty, \\le, \\alpha, NIL. Words are \\text{rainy}. Commands take one backslash, also inside quotes; two backslashes and a space start a new line: "\\alpha = 3 \\\\ \\beta = 2". A label with a space anywhere in it must be in double quotes: "\\langle 1,2,3 \\rangle", "n - 1". Do not use \\left, \\right or $ in labels. Keep text in its original language.',
   '5. Tree: the label of the edge to the parent and its style go on the line of the child: "\\langle 1,2,3 \\rangle" box edge=\\le thick ecolor=orange. A lone child on the right needs _ as its left sibling, and one on the left needs _ after it. Trees side by side under one caption (a forest) are one tree block: every root starts at the same indentation. A node without a label is "", never _ (that is an empty slot). Greek letters or values hanging without an outline are none: \\alpha none. Arrows that point to the parent are tree arrows=up, and a root with an arrow to itself is written with loop: c loop. A triangle hanging from a node is a subtree, written as a child: "" tri.',
-  '6. Graph: give every node a short unique id on one line of its own, with all its options, then list the edges: a (0,1) "x" above=3. When several nodes show the same label, their ids differ: p1 (0,0) "P" and p2 (2,0) "P". A small dot with its name beside it is v1 (0,1) "" point above=v_1, with left=, right= or below= when the name is there. An empty circle is a (0,0) "" circle.',
+  '6. Graph: give every node a short unique id on one line of its own, with all its options, then list the edges: a (0,1) "x" above=3. When several nodes show the same label, their ids differ: p1 (0,0) "P" and p2 (2,0) "P". A small dot is v1 (0,1) "" point, with above=v_1 (or left=, right=, below=, as in the image) only if it has a name. An empty circle is a (0,0) "" circle.',
   '7. Graph edges: a -> b, a -- b for lines without arrowheads, then the label, then options: a -> b "x" bend=20 red thick. Never attach @colour to an edge label. Check every edge: which end has the arrowhead, which nodes it really joins where lines cross, and which label belongs to it. Two curved edges between the same nodes usually go in opposite directions.',
   '8. Arrangement: unless the graph is a plain chain, give every node coordinates read off the image (x to the right, y up, neighbours about 1 to 2 apart), so that rows, columns and shapes stay as drawn. Put pointers, braces and notes on the same side as in the image.',
   '9. Draw on the default white background with the default black lines, also when the image is light on dark. Use colour only where it carries meaning (highlighted nodes, cells or edges), as the nearest named colour, and the same one for the same thing in every panel. Keep black, dark and gray nodes as they are. A cream or beige fill that all ordinary nodes share is decoration: leave it out.',
@@ -107,6 +107,26 @@ VP.sameGraphs = function sameGraphs(source, checked) {
   return blocks(source) === blocks(checked) && lines(checked) > lines(source) * 0.7 && lines(checked) < lines(source) * 1.5;
 };
 
+/**
+ * Did the comparison rebuild the figure rather than correct it: other kinds of blocks, a much longer or
+ * shorter source, or most of its words gone? Such answers are sometimes right and sometimes much worse.
+ */
+VP.bigChange = function bigChange(source, checked) {
+  const kinds = (s) => s.split('\n').filter((l) => /^(?!figure|panel|text|link|space)\w/.test(l)).map((l) => l.split(/\s/)[0]).join(' ');
+  const lines = (s) => s.split('\n').filter((l) => l.trim()).length;
+  const words = (s) => new Set(s.match(/[A-Za-z0-9]{2,}/g) || []);
+  const [before, after] = [words(source), words(checked)];
+  const kept = [...before].filter((w) => after.has(w)).length / Math.max(1, before.size);
+  const ratio = lines(checked) / Math.max(1, lines(source));
+  return kinds(source) !== kinds(checked) || ratio > 1.5 || ratio < 0.67 || kept < 0.6;
+};
+
+/** Which of two drawings, the second and third image, is closer to the original, the first. */
+VP.FIGURE_CHOICE_PROMPT = 'The first image is a figure. The next two images, A and B, are two attempts to redraw it. Compare each with the original part by part: the shapes, lines, arrows, and every label, number and value written in them. Which one has fewer differences? Fonts, sizes, colours and exact positions do not matter. Answer with the single letter A or B.';
+
+/** 'A', 'B' or '' from the answer to FIGURE_CHOICE_PROMPT. */
+VP.choice = (text) => ((String(text).match(/\b[AB]\b/g) || []).pop() || '');
+
 /** Ask for the edges of a drawn graph to be compared with the image. */
 VP.figureCheckPrompt = (source) => [
   'The text below redraws the figure in the image for Figure Suite, an Obsidian plugin. Check it against the image edge by edge: for every line or arrow in the image, which two nodes it joins, at which end the arrowhead is, its label, and whether it is highlighted. Go through the edges once; leave positions, curves and captions as they are.',
@@ -132,7 +152,8 @@ VP.figureDrawingPrompt = (source, problems, reference) => [
 /** Rules for syntax that only newer versions of Figure Suite have: [text in the reference, rule]. */
 VP.FIGURE_EXTRAS = [
   ['a -> b hl', 'An edge drawn over a broad coloured or gray band is highlighted, with the colour of the band: a -- b 4 hl=gray, hl=blue, hl=orange. Do not write it as thick or as a coloured edge. A node with a broad coloured ring around it gets hl=orange on its line; its own fill is separate. Give each edge its own hl by looking at that edge.'],
-  ['a -> b wavy', 'A wavy line that joins two nodes is an edge with the word wavy: u -> v wavy "p_1". A brace over or under a part of the graph is a curve: line with its label.'],
+  ['a -> b wavy', 'A wavy line that joins two nodes is an edge with the word wavy: u -> v wavy "p_1".'],
+  ['span: a b c -> d', 'A brace over or under some nodes is a span: line, not a curve: line.'],
   ['points: (0,0) (4,8) (4,2) line', 'In a plot, a line made of straight pieces is points: with the word line, read off at its corners.'],
   ['curve: (', 'A long curved line that does not join nodes as an edge is a curve: line inside the graph with three to seven points read off the image: a cut through the graph, a path drawn beside the nodes. A shaded area around nodes is never a curve but group: a b c.'],
   ['list S_1 set', 'A linked list with an object that holds head and tail, where the nodes point back to the object, is list S_1 set with only the elements in its body: f g d. Several such lists are several list blocks.'],
@@ -2067,26 +2088,36 @@ class VisionPastePlugin extends Plugin {
    */
   async compareFigure(api, image, source, problems, seconds) {
     const opts = { think: true, seconds, slow: seconds };
+    const until = Date.now() + seconds * 1000;
     const edges = VP.checkKind(source) === 'edges';
     // The limit covers everything, also a second attempt after a server error and the backup model.
     const ask = (images, prompt, more) => Promise.race([
       this.askModel(images, prompt, Object.assign({}, opts, more)),
-      new Promise((_, reject) => window.setTimeout(() => reject(new Error('The comparison took too long.')), seconds * 1000)),
+      new Promise((_, reject) => window.setTimeout(() => reject(new Error('The comparison took too long.')), until - Date.now())),
     ]);
+    const picture = async (s) => {
+      const png = await api.render(s, { maxSize: 1100 });
+      return png && { base64: arrayBufferToBase64(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)), mime: 'image/png' };
+    };
     let answer;
     // Dense graphs take too long to think through in full.
     if (edges) answer = await ask(image, VP.figureCheckPrompt(source), { brief: VP.figureParts(source).edges > 18 });
     else {
-      const png = await api.render(source, { maxSize: 1100 });
-      if (!png) return '';
-      const drawing = { base64: arrayBufferToBase64(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)), mime: 'image/png' };
+      const drawing = await picture(source);
+      if (!drawing) return '';
       answer = await ask([image, drawing], VP.figureDrawingPrompt(source, problems, api.syntaxReference('en')), { brief: true });
     }
     let checked = answer.truncated ? '' : VP.normalizeFigureSource(answer.text);
     if (!checked) return '';
     checked = VP.applyHints(checked, await api.check(checked));
     if (edges && !VP.sameGraphs(source, checked)) return '';
-    return VP.problemScore(await api.check(checked)) <= VP.problemScore(problems) ? checked : '';
+    if (VP.problemScore(await api.check(checked)) > VP.problemScore(problems)) return '';
+    if (edges || !VP.bigChange(source, checked)) return checked;
+    // A rebuilt figure is taken only if it is chosen over the first one in both orders.
+    const [before, after] = await Promise.all([picture(source), picture(checked)]);
+    if (!before || !after) return '';
+    const picks = await Promise.all([[before, after], [after, before]].map((pair) => ask([image, ...pair], VP.FIGURE_CHOICE_PROMPT, { brief: true }).then((a) => VP.choice(a.text))));
+    return picks[0] === 'B' && picks[1] === 'A' ? checked : '';
   }
 
   /**

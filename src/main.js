@@ -464,26 +464,36 @@ class VisionPastePlugin extends Plugin {
    */
   async compareFigure(api, image, source, problems, seconds) {
     const opts = { think: true, seconds, slow: seconds };
+    const until = Date.now() + seconds * 1000;
     const edges = VP.checkKind(source) === 'edges';
     // The limit covers everything, also a second attempt after a server error and the backup model.
     const ask = (images, prompt, more) => Promise.race([
       this.askModel(images, prompt, Object.assign({}, opts, more)),
-      new Promise((_, reject) => window.setTimeout(() => reject(new Error('The comparison took too long.')), seconds * 1000)),
+      new Promise((_, reject) => window.setTimeout(() => reject(new Error('The comparison took too long.')), until - Date.now())),
     ]);
+    const picture = async (s) => {
+      const png = await api.render(s, { maxSize: 1100 });
+      return png && { base64: arrayBufferToBase64(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)), mime: 'image/png' };
+    };
     let answer;
     // Dense graphs take too long to think through in full.
     if (edges) answer = await ask(image, VP.figureCheckPrompt(source), { brief: VP.figureParts(source).edges > 18 });
     else {
-      const png = await api.render(source, { maxSize: 1100 });
-      if (!png) return '';
-      const drawing = { base64: arrayBufferToBase64(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)), mime: 'image/png' };
+      const drawing = await picture(source);
+      if (!drawing) return '';
       answer = await ask([image, drawing], VP.figureDrawingPrompt(source, problems, api.syntaxReference('en')), { brief: true });
     }
     let checked = answer.truncated ? '' : VP.normalizeFigureSource(answer.text);
     if (!checked) return '';
     checked = VP.applyHints(checked, await api.check(checked));
     if (edges && !VP.sameGraphs(source, checked)) return '';
-    return VP.problemScore(await api.check(checked)) <= VP.problemScore(problems) ? checked : '';
+    if (VP.problemScore(await api.check(checked)) > VP.problemScore(problems)) return '';
+    if (edges || !VP.bigChange(source, checked)) return checked;
+    // A rebuilt figure is taken only if it is chosen over the first one in both orders.
+    const [before, after] = await Promise.all([picture(source), picture(checked)]);
+    if (!before || !after) return '';
+    const picks = await Promise.all([[before, after], [after, before]].map((pair) => ask([image, ...pair], VP.FIGURE_CHOICE_PROMPT, { brief: true }).then((a) => VP.choice(a.text))));
+    return picks[0] === 'B' && picks[1] === 'A' ? checked : '';
   }
 
   /**
