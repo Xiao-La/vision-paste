@@ -5,3 +5,17 @@
   font-size: var(--font-ui-small);
   resize: vertical;
 }
+
+.vision-paste-test {
+  font-size: var(--font-ui-smaller);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.vision-paste-ok {
+  color: var(--text-success);
+}
+
+.vision-paste-failed {
+  color: var(--text-error);
+}

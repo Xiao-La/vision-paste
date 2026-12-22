@@ -32,9 +32,9 @@ Both suites are separate plugins by the same author; install them from **Setting
 
 1. Open **Settings → Vision Paste**. Pick a **Preset** (or choose the API format and type the base URL yourself), then fill in the **API key** and a **Model** that accepts images.
 2. Bind a hotkey to **Vision Paste: Paste clipboard image (detect type)**, or to **…as Markdown**, **…as pseudocode** and **…as figure** if you'd rather choose yourself, in **Settings → Hotkeys** (the plugin sets none).
-3. Copy a screenshot to the clipboard (on macOS, <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>), put the cursor in a note and press your hotkey, or right-click and choose **Paste image (detect type)**.
+3. Copy a screenshot to the clipboard (on macOS, <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>), put the cursor in a note and press your hotkey, or right-click and choose **Vision Paste** → **Paste image (detect type)**.
 
-A placeholder (“⏳ Transcribing image…”) marks the spot while the model works; you can keep editing elsewhere. When the answer arrives it replaces the placeholder. If you deleted the placeholder in the meantime, the result goes to the clipboard instead.
+A placeholder (“⏳ Transcribing image…”) marks the spot while the model works; you can keep editing elsewhere. When the answer arrives it replaces the placeholder. If you deleted the placeholder in the meantime, the result goes to the clipboard instead. If Obsidian was closed before the answer arrived, the placeholder stays behind: put the cursor on it and run **Retry leftover placeholder at cursor** (or right-click → **Retry this transcription**), or run **Remove leftover placeholders from all notes**.
 
 For example, a screenshot of a physics slide becomes
 
@@ -71,7 +71,7 @@ By default the image stays and the result goes below it as a paragraph of its ow
 
 > Requires the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin.
 
-Run **Vision Paste: Paste clipboard image as pseudocode (needs Pseudocode Suite)** (or right-click → **Paste image as pseudocode**). The model writes the algorithm in the LaTeX `algorithmicx` dialect, without line numbers, and the plugin inserts it as a block on lines of its own:
+Run **Vision Paste: Paste clipboard image as pseudocode (needs Pseudocode Suite)** (or right-click → **Vision Paste** → **Paste image as pseudocode**). The model writes the algorithm in the LaTeX `algorithmicx` dialect, without line numbers, and the plugin inserts it as a block on lines of its own:
 
 ````markdown
 ```pseudo
@@ -96,7 +96,7 @@ Install Pseudocode Suite to see it typeset and to edit it in its visual builder;
 
 > Requires the [Figure Suite](https://community.obsidian.md/plugins/figure-suite) plugin, version 1.2.0 or later.
 
-Copy a screenshot of a figure (an array with pointers, a red-black tree, a weighted graph, a DFA, a DP table, a linked list, a Venn diagram…) and run **Vision Paste: Paste clipboard image as figure (needs Figure Suite)** or right-click → **Paste image as figure (Figure Suite)**. The model writes the figure in Figure Suite's text format, using Figure Suite's own syntax reference, and Figure Suite's panel opens with it:
+Copy a screenshot of a figure (an array with pointers, a red-black tree, a weighted graph, a DFA, a DP table, a linked list, a Venn diagram…) and run **Vision Paste: Paste clipboard image as figure (needs Figure Suite)** or right-click → **Vision Paste** → **Paste image as figure (Figure Suite)**. The model writes the figure in Figure Suite's text format, using Figure Suite's own syntax reference, and Figure Suite's panel opens with it:
 
 ```
 tree
@@ -128,7 +128,7 @@ Rendered answers hide each formula's LaTeX source in the page (KaTeX keeps it in
 
 instead of `当 r<Rr<R 时`. Headings, lists, tables and code blocks are kept; copy buttons and code-block banners (“python Copy”) are dropped. Pages that render formulas without keeping their source (Kimi, ERNIE Bot) cannot be recovered; use their copy button instead.
 
-Text copied with a chat's **copy button** is already Markdown, but often in a form Obsidian does not render. **Paste text from an AI chat** (or right-click → **Paste AI chat text**) pastes it fixed, and **Fix AI chat formatting in selection or note** fixes text that is already in a note. Turn on **Fix AI Markdown on every paste** to have normal pastes fixed as well. The fixes:
+Text copied with a chat's **copy button** is already Markdown, but often in a form Obsidian does not render. **Paste text from an AI chat** (or right-click → **Vision Paste** → **Paste AI chat text**) pastes it fixed, and **Fix AI chat formatting in selection or note** fixes text that is already in a note. Turn on **Fix AI Markdown on every paste** to have normal pastes fixed as well. The fixes:
 
 - `\(…\)` → `$…$` and `\[…\]` → `$$…$$`, keeping the indent under list items; one-line `$$…$$` split onto lines of its own; `$ x $` → `$x$`.
 - Bold that ends in punctuation and runs into text (`**注意：**后文`, shown with its asterisks) → `**注意**：后文`.
@@ -149,7 +149,8 @@ Code blocks, inline code and front matter are never changed, and nothing happens
 | API key | Sent as `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`, depending on the format. Leave it empty for local servers that need none. |
 | Model | The provider's name for a model that **accepts images**. A text-only model either fails or, behind some gateways, gets a lossy description of the image. |
 | Backup model | Optional, at the same base URL. It is asked as well when the main model fails or is slow (6 s for detecting the type, 12 s for text, 20 s for figures), and the first answer is used; after that it goes first for five minutes. Slow answers are then paid for twice. |
-| Maximum image size | Screenshots whose longer side is larger are scaled down before sending (default 2000 px; 0 turns this off). |
+| Test connection | Sends a small picture of a number to the model and the backup model, and shows whether each one answers and reads it, or the error. |
+| Maximum image size | Screenshots whose longer side is larger are scaled down before sending (default 2000 px; 0 turns this off). Files above 1.5 MB are sent as JPEG when that is clearly smaller; images saved in the vault are not changed. |
 | Prompt | What the model is asked to do. The default asks for a faithful transcription in the original language, with `$`/`$$` math and Markdown tables. **Restore** brings it back. |
 | Pseudocode prompt | The same for **Paste clipboard image as pseudocode**: which `algorithmicx` commands to use and how to write names, calls and constants. |
 | Figure prompt | The instruction for **Paste clipboard image as figure**. Figure Suite's syntax reference is appended automatically. |
@@ -159,7 +160,7 @@ Code blocks, inline code and front matter are never changed, and nothing happens
 
 The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` and `$$`, `$ x $` becomes `$x$` (Obsidian does not render the padded form), a code fence around the whole answer and `<think>` blocks are removed, `|` inside table formulas is written so that it does not split the cell, and page layout tags are dropped.
 
-For everything but figures with thinking on, the model is asked to answer without reasoning first (`thinking: disabled`, or a zero budget for Gemini); servers that reject the switch are asked again without it. Busy or failing servers and empty answers are retried once, and a request that gets no answer is given up after 90 seconds (180 for figures, 240 with thinking).
+For everything but figures with thinking on, the model is asked to answer without reasoning first (`thinking: disabled`, or a zero budget for Gemini); servers that reject the switch are asked again without it, and Claude models that always think are asked for low effort instead. Busy or failing servers and empty answers are retried once, and a request that gets no answer is given up after 90 seconds (180 for figures, 240 with thinking).
 
 ## Privacy and network use
 

@@ -25,27 +25,70 @@ async function writeClipboardText(text) {
 const SENDABLE = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif' };
 
-/** Scale an image so its longer side is at most maxSide, and re-encode formats the APIs refuse (BMP, AVIF) as PNG. */
-async function prepareImage(blob, maxSide) {
-  let mime = blob.type || 'image/png';
-  const sendable = SENDABLE.includes(mime);
-  if (maxSide > 0 || !sendable) {
-    const bitmap = await createImageBitmap(blob);
-    const longest = Math.max(bitmap.width, bitmap.height);
-    const scale = maxSide > 0 && longest > maxSide ? maxSide / longest : 1;
-    if (scale < 1 || !sendable) {
-      const canvas = activeDocument.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const ctx = canvas.getContext('2d');
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      mime = 'image/png';
-    }
-    bitmap.close();
+// A PNG above the first size is sent as JPEG when that is clearly smaller; nothing above the second
+// is sent (in base64 it is a third larger, and some servers stop at 5 MB).
+const HEAVY_IMAGE = 1.5e6;
+const MAX_IMAGE = 3.6e6;
+
+/** Draw an image at `scale` and encode it; JPEG has no transparency, so it gets a white ground. */
+async function encodeImage(bitmap, scale, mime) {
+  const canvas = activeDocument.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (mime === 'image/jpeg') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
-  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((resolve) => { canvas.toBlob(resolve, mime, 0.92); });
+  if (!blob) throw new Error('The image could not be converted.');
+  return blob;
+}
+
+/**
+ * Make an image fit to send: its longer side at most maxSide (0: any), formats the APIs refuse
+ * (BMP, AVIF) as PNG, and heavy files as JPEG, scaled down further only when that is not enough.
+ */
+async function prepareImage(blob, maxSide) {
+  const sendable = SENDABLE.includes(blob.type || 'image/png');
+  if (maxSide > 0 || !sendable || blob.size > HEAVY_IMAGE) {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const longest = Math.max(bitmap.width, bitmap.height);
+      let scale = maxSide > 0 && longest > maxSide ? maxSide / longest : 1;
+      if (scale < 1 || !sendable) blob = await encodeImage(bitmap, scale, 'image/png');
+      if (blob.size > HEAVY_IMAGE) {
+        const jpeg = await encodeImage(bitmap, scale, 'image/jpeg');
+        if (jpeg.size < blob.size * 0.7) blob = jpeg;
+      }
+      while (blob.size > MAX_IMAGE) {
+        scale *= 0.8;
+        blob = await encodeImage(bitmap, scale, 'image/jpeg');
+      }
+    } finally {
+      bitmap.close();
+    }
+  }
+  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime: blob.type || 'image/png' };
+}
+
+/** A small picture of a number, to see whether a model reads images. */
+async function testImage(number) {
+  const canvas = activeDocument.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 240;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#000000';
+  ctx.font = 'bold 130px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(number), canvas.width / 2, canvas.height / 2);
+  const blob = await new Promise((resolve) => { canvas.toBlob(resolve, 'image/png'); });
+  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime: 'image/png' };
 }
 
 /** The first image on the clipboard as a Blob; null when there is none. */
@@ -97,14 +140,7 @@ async function readClipboardText() {
 /** Whether the cursor sits inside a fenced code block, where pasted text must stay as it is. */
 function cursorInCode(editor) {
   const line = editor.getCursor('from').line;
-  let fence = null;
-  for (let i = 0; i < line; i++) {
-    const m = editor.getLine(i).match(/^\s*(`{3,}|~{3,})/);
-    if (!m) continue;
-    if (!fence) fence = m[1];
-    else if (m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
-  }
-  return !!fence;
+  return VP.insideFence(Array.from({ length: line }, (_, i) => editor.getLine(i)));
 }
 
 const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
@@ -121,7 +157,8 @@ function embedAtCursor(editor) {
 
 class VisionPastePlugin extends Plugin {
   async onload() {
-    this.plainTargets = new Set();
+    this.accepted = new Map(); // what a model took after rejecting something: see askOne
+    this.waiting = new Set(); // placeholders of this session that still get an answer
     this.backupFirstUntil = 0;
     await this.loadSettings();
 
@@ -168,39 +205,42 @@ class VisionPastePlugin extends Plugin {
       });
     }
 
+    this.addCommand({
+      id: 'retry-placeholder',
+      name: 'Retry leftover placeholder at cursor',
+      editorCheckCallback: (checking, editor, ctx) => {
+        if (!this.leftoverAtCursor(editor)) return false;
+        if (!checking) this.retryLeftover(editor, ctx);
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: 'clean-placeholders',
+      name: 'Remove leftover placeholders from all notes',
+      callback: () => this.cleanLeftovers(),
+    });
+
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, info) => {
-      if (embedAtCursor(editor)) {
-        menu.addItem((item) => item
-          .setTitle('Transcribe this image (detect type)')
-          .setIcon('scan-text')
-          .setSection('clipboard')
-          .onClick(() => this.runImage(editor, info, 'auto', true)));
-      }
-      menu.addItem((item) => item
-        .setTitle('Paste image (detect type)')
-        .setIcon('scan-text')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'auto', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste image as Markdown')
-        .setIcon('scan-text')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'markdown', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste image as pseudocode (Pseudocode Suite)')
-        .setIcon('square-code')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'pseudocode', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste image as figure (Figure Suite)')
-        .setIcon('shapes')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'figure', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste AI chat text')
-        .setIcon('clipboard-check')
-        .setSection('clipboard')
-        .onClick(() => this.pasteAiText(editor)));
+      const add = (to, title, icon, run) => to.addItem((item) => item.setTitle(title).setIcon(icon).setSection('clipboard').onClick(run));
+      // What the cursor is on comes first; the rest is one item with a submenu.
+      if (this.leftoverAtCursor(editor)) add(menu, 'Retry this transcription', 'rotate-cw', () => this.retryLeftover(editor, info));
+      else if (embedAtCursor(editor)) add(menu, 'Transcribe this image (detect type)', 'scan-text', () => this.runImage(editor, info, 'auto', true));
+      const paste = (to) => {
+        add(to, 'Paste image (detect type)', 'scan-text', () => this.runImage(editor, info, 'auto', false));
+        add(to, 'Paste image as Markdown', 'scan-text', () => this.runImage(editor, info, 'markdown', false));
+        add(to, 'Paste image as pseudocode (Pseudocode Suite)', 'square-code', () => this.runImage(editor, info, 'pseudocode', false));
+        add(to, 'Paste image as figure (Figure Suite)', 'shapes', () => this.runImage(editor, info, 'figure', false));
+        add(to, 'Paste AI chat text', 'clipboard-check', () => this.pasteAiText(editor));
+      };
+      let submenu = null;
+      menu.addItem((item) => {
+        item.setTitle('Vision Paste').setIcon('scan-text').setSection('clipboard');
+        // Not in Obsidian's published API: without it the item pastes with "detect type".
+        if (typeof item.setSubmenu === 'function') submenu = item.setSubmenu();
+        else item.setTitle('Paste image (detect type)').onClick(() => this.runImage(editor, info, 'auto', false));
+      });
+      if (submenu) paste(submenu);
     }));
 
     this.addCommand({
@@ -380,23 +420,8 @@ class VisionPastePlugin extends Plugin {
    */
   async askModel(image, prompt, opts) {
     const s = this.settings;
-    const send = (request, seconds) => new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), seconds * 1000);
-      requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false }).then((res) => {
-        let json = null;
-        try { json = res.json; } catch (e) { json = null; }
-        resolve({ status: res.status, json, text: res.text });
-      }, reject).finally(() => window.clearTimeout(timer));
-    });
     const wait = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
-    // A model that rejected the thinking switch once is not offered it again.
-    const ask = async (model, once) => {
-      const target = [s.format, s.baseUrl, model].join('\n');
-      const answer = await VP.ask(send, wait, Object.assign({}, s, { model }), image, prompt,
-        Object.assign({ plain: this.plainTargets.has(target), once }, opts));
-      if (answer.plain) this.plainTargets.add(target);
-      return answer;
-    };
+    const ask = (model, once) => this.askOne(model, image, prompt, { ...opts, once });
     const main = String(s.model).trim();
     const backup = String(s.backupModel || '').trim();
     if (!backup || backup === main) return ask(main, false);
@@ -407,6 +432,91 @@ class VisionPastePlugin extends Plugin {
     // A failed comparison says nothing about quick requests.
     if (answer.model !== order[0] && !(opts && opts.think)) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
     return answer;
+  }
+
+  /** Ask one model, main or backup. */
+  async askOne(model, image, prompt, opts) {
+    const s = Object.assign({}, this.settings, { model });
+    const send = (request, seconds) => new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), seconds * 1000);
+      requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false }).then((res) => {
+        let json = null;
+        try { json = res.json; } catch (e) { json = null; }
+        resolve({ status: res.status, json, text: res.text });
+      }).catch(reject).finally(() => window.clearTimeout(timer));
+    });
+    const wait = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
+    // A switch the model rejected once is not offered again.
+    const target = [s.format, s.baseUrl, model, opts.think, !!opts.brief].join('\n');
+    const answer = await VP.ask(send, wait, s, image, prompt, { ...opts, ...this.accepted.get(target) });
+    this.accepted.set(target, { how: answer.how, brief: answer.brief });
+    return answer;
+  }
+
+  /** Send a small test picture to the model and the backup model: [{ model, ok, text }]. */
+  async testConnection() {
+    const s = this.settings;
+    const models = [...new Set([s.model, s.backupModel].map((m) => String(m || '').trim()).filter(Boolean))];
+    if (!VP.trimSlash(s.baseUrl)) throw new Error('Enter the base URL first.');
+    if (!models.length) throw new Error('Enter a model first.');
+    const number = 1000 + Math.floor(Math.random() * 9000);
+    const image = await testImage(number);
+    return Promise.all(models.map(async (model) => {
+      const started = Date.now();
+      try {
+        const answer = await this.askOne(model, image, 'Which number is in the image? Answer with its digits only.', { think: false, once: true, seconds: 60 });
+        const text = VP.testVerdict(answer.text, number, ((Date.now() - started) / 1000).toFixed(1));
+        return { model, ok: text.startsWith('works'), text };
+      } catch (err) {
+        return { model, ok: false, text: err.message || String(err) };
+      }
+    }));
+  }
+
+  /** The leftover placeholder on the cursor's line, or null. */
+  leftoverAtCursor(editor) {
+    const { line } = editor.getCursor();
+    if (!editor.getLine(line).includes(PLACEHOLDER_PREFIX)) return null;
+    return VP.leftovers(editor.getValue(), this.waiting).find((l) => editor.offsetToPos(l.to).line === line) || null;
+  }
+
+  /** Read again the image a leftover placeholder was waiting for: the one above it, or the clipboard's. */
+  async retryLeftover(editor, ctx) {
+    const left = this.leftoverAtCursor(editor);
+    if (!left) return;
+    if (left.embed < 0 && !(await readClipboardImage().catch(() => null))) {
+      new Notice('This placeholder stood for an image from the clipboard. Copy the image again, then retry.', 6000);
+      return;
+    }
+    const now = this.leftoverAtCursor(editor);
+    if (!now) return;
+    editor.replaceRange('', editor.offsetToPos(now.from), editor.offsetToPos(now.to));
+    editor.setCursor(editor.offsetToPos(now.embed < 0 ? now.from : now.embed));
+    await this.runImage(editor, ctx, 'auto', now.embed >= 0);
+  }
+
+  /** Take the leftover placeholders out of every note. */
+  async cleanLeftovers() {
+    let count = 0;
+    let notes = 0;
+    let failed = 0;
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      try {
+        if (!(await this.app.vault.cachedRead(file)).includes(PLACEHOLDER_PREFIX)) continue;
+        let here = 0;
+        await this.app.vault.process(file, (value) => {
+          here = VP.leftovers(value, this.waiting).length;
+          return here ? VP.removeLeftovers(value, this.waiting) : value;
+        });
+        count += here;
+        if (here) notes += 1;
+      } catch (err) {
+        failed += 1;
+        console.error('[vision-paste]', err);
+      }
+    }
+    new Notice((count ? `Removed ${count} leftover placeholder${count > 1 ? 's' : ''} from ${notes} note${notes > 1 ? 's' : ''}.` : 'No leftover placeholders found.')
+      + (failed ? ` ${failed} note(s) could not be read or changed.` : ''), 5000);
   }
 
   /** Ask which kind of image this is. */
@@ -530,6 +640,16 @@ class VisionPastePlugin extends Plugin {
     return (await Promise.race([check, skip])) || source;
   }
 
+  /** Whether `editor` still shows `file` (a tab is reused for the next note, or closed). */
+  stillOpen(editor, ctx, file) {
+    if (!file) return true; // nothing else to fall back to
+    if (ctx.file !== file) return false;
+    if (!ctx.containerEl || ctx.containerEl.isConnected) return true;
+    let open = false;
+    this.app.workspace.iterateAllLeaves((leaf) => { if (leaf.view === ctx) open = true; });
+    return open;
+  }
+
   /**
    * Turn an image into note content.
    * mode: 'auto' (ask the model what it shows), 'markdown', 'pseudocode' or 'figure'.
@@ -551,7 +671,8 @@ class VisionPastePlugin extends Plugin {
       if (!api) return;
     }
 
-    const sourcePath = ctx && ctx.file ? ctx.file.path : '';
+    const file = (ctx && ctx.file) || null;
+    const sourcePath = file ? file.path : '';
     let image;
     let blob = null;
     let at = null;
@@ -576,57 +697,62 @@ class VisionPastePlugin extends Plugin {
       return;
     }
 
+    // Loading the image took a moment: the note may have changed, or another one may be open by now.
+    if (!this.stillOpen(editor, ctx, file)) {
+      new Notice('Vision Paste: the note was closed before the image was ready.');
+      return;
+    }
+    if (at) {
+      const has = (n) => n >= 0 && n < editor.lineCount() && editor.getLine(n).includes(at.text);
+      for (let d = 0; !has(at.line) && d < editor.lineCount(); d++) {
+        const near = [at.line - d, at.line + d].find(has);
+        if (near != null) at.line = near;
+      }
+      if (!has(at.line)) {
+        new Notice('Vision Paste: the image is no longer in the note.');
+        return;
+      }
+    }
+
     // Mark where the result goes: at the cursor, or on its own paragraph below the embed.
     const replaceEmbed = !!at && s.embedAction === 'replace';
     const tag = `${PLACEHOLDER_PREFIX} (${Date.now().toString(36)})`;
-    const sep = at ? '\n\n' : '';
+    this.waiting.add(tag);
     if (at) {
       const end = { line: at.line, ch: editor.getLine(at.line).length };
-      editor.replaceRange(sep + tag, end, end);
+      editor.replaceRange(`\n\n${tag}`, end, end);
     } else {
       editor.replaceSelection(tag);
     }
-    // Locate the placeholder (and the embed before it) now, since the user may have edited meanwhile.
-    const locate = () => {
-      const value = editor.getValue();
-      const offset = value.indexOf(tag);
-      if (offset < 0) return null;
-      let start = offset;
-      if (sep && value.slice(offset - sep.length, offset) === sep) start = offset - sep.length;
-      // The embed is on the line the placeholder was appended to.
-      const embedStart = at ? value.lastIndexOf(at.text, start) : -1;
-      const embed = embedStart >= 0 && !value.slice(embedStart + at.text.length, start).includes('\n') ? embedStart : -1;
-      return { value, offset, start, end: offset + tag.length, embed };
-    };
-    const removeTag = () => {
-      const loc = locate();
-      if (loc) editor.replaceRange('', editor.offsetToPos(loc.start), editor.offsetToPos(loc.end));
-      return loc;
-    };
-    const putText = (text) => {
-      const loc = locate();
-      if (!loc) return false;
-      const { value } = loc;
-      if (replaceEmbed && loc.embed >= 0) {
-        // Drop the placeholder and put the text where the embed was: inline for one line, as a block otherwise.
-        const embedEnd = loc.embed + at.text.length;
-        const before = value.slice(0, loc.embed);
-        const after = value.slice(embedEnd, loc.start) + value.slice(loc.end);
-        const fitted = text.includes('\n') ? VP.fitAsBlock(text, before, after) : text;
-        editor.replaceRange(fitted + value.slice(embedEnd, loc.start), editor.offsetToPos(loc.embed), editor.offsetToPos(loc.end));
-      } else {
-        const before = value.slice(0, loc.offset);
-        const after = value.slice(loc.end);
-        const fitted = at ? VP.fitAsBlock(text, before, after) : VP.fitIntoLine(text, before, after);
-        editor.replaceRange(fitted, editor.offsetToPos(loc.offset), editor.offsetToPos(loc.end));
+    // Put text in place of the placeholder, or remove it (null). The user may have edited the note
+    // meanwhile, or gone on to another one: then the file is changed instead. Null when it is gone.
+    const settle = async (text) => {
+      const edit = (value) => VP.placeholderEdit(value, tag, { at, replaceEmbed }, text);
+      if (this.stillOpen(editor, ctx, file)) {
+        const e = edit(editor.getValue());
+        if (e) editor.replaceRange(e.insert, editor.offsetToPos(e.from), editor.offsetToPos(e.to));
+        return e;
       }
-      return true;
+      let e = null;
+      try {
+        await this.app.vault.process(file, (value) => {
+          e = edit(value);
+          return e ? value.slice(0, e.from) + e.insert + value.slice(e.to) : value;
+        });
+      } catch (err) {
+        console.error('[vision-paste]', err); // the note was deleted
+        return null;
+      }
+      return e && { ...e, elsewhere: true };
     };
+    const inNote = (e) => (e.elsewhere ? ` (in ${file.basename})` : '');
 
     // Keep a pasted picture as an image: saved like a normal paste, embedded at the placeholder.
     const putPicture = async () => {
       const link = await this.saveImage(blob, sourcePath);
-      if (!putText(link)) await writeClipboardText(link);
+      if (await settle(link)) return;
+      await writeClipboardText(link);
+      new Notice('The placeholder was removed, so the link to the saved image was copied to the clipboard.');
     };
 
     const started = Date.now();
@@ -641,7 +767,7 @@ class VisionPastePlugin extends Plugin {
 
       if (kind === 'picture') {
         if (at) {
-          removeTag();
+          await settle(null);
           new Notice('This is a drawing or photo that text cannot replace; the image stays as it is.', 5000);
         } else {
           await putPicture();
@@ -678,8 +804,10 @@ class VisionPastePlugin extends Plugin {
           return;
         }
         // Hand the spot over to Figure Suite: its Insert replaces the selection.
-        const loc = removeTag();
-        if (loc) {
+        const loc = await settle(null);
+        if (loc && loc.elsewhere) {
+          new Notice(`You moved on from ${file.basename}: Insert puts the figure into the note that is open now.`, 8000);
+        } else if (loc) {
           if (replaceEmbed && loc.embed >= 0) {
             editor.setSelection(editor.offsetToPos(loc.embed), editor.offsetToPos(loc.embed + at.text.length));
           } else {
@@ -700,22 +828,25 @@ class VisionPastePlugin extends Plugin {
       const markdown = pseudo ? VP.normalizePseudocode(answer.text) : VP.normalizeMarkdown(answer.text);
       if (!markdown) throw new Error(pseudo ? 'The model did not return pseudocode.' : 'The model returned no text.');
       if (answer.truncated) new Notice('The answer stopped at the model\'s length limit, so the end is missing. Try a smaller part of the image.', 10000);
-      if (!putText(markdown)) {
+      const placed = await settle(markdown);
+      if (!placed) {
         await writeClipboardText(markdown);
         new Notice('The placeholder was removed, so the result was copied to the clipboard.');
         return;
       }
       const what = mode === 'auto' ? `Read as ${KIND_LABEL[kind]}` : (pseudo ? 'Pseudocode inserted' : 'Image transcribed');
       if (pseudo && !this.pluginEnabled('pseudocode-suite')) {
-        new Notice(`${what} in ${secs()} s. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
+        new Notice(`${what} in ${secs()} s${inNote(placed)}. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
       } else {
-        new Notice(`${what} in ${secs()} s.`, mode === 'auto' ? 3000 : 2000);
+        new Notice(`${what} in ${secs()} s${inNote(placed)}.`, mode === 'auto' ? 3000 : 2000);
       }
     } catch (err) {
       if (progress) progress.hide();
-      removeTag();
+      await settle(null);
       new Notice(`Vision Paste: ${err.message || err}`, 8000);
       console.error('[vision-paste]', err);
+    } finally {
+      this.waiting.delete(tag);
     }
   }
 }
@@ -813,9 +944,26 @@ class VisionPasteSettingTab extends PluginSettingTab {
         + '12 for text, 20 for figures); whichever answers first is used. Slow answers are then paid for twice.')
       .addText((t) => t.setValue(s.backupModel).onChange(async (v) => { s.backupModel = v; await save(); }));
 
+    const test = new Setting(containerEl)
+      .setName('Test connection')
+      .setDesc('Sends a small picture of a number to the model (and the backup model) and checks that it is read. Costs one short request each.')
+      .addButton((b) => b.setButtonText('Test').onClick(async () => {
+        b.setDisabled(true).setButtonText('Testing…');
+        results.empty();
+        const line = (text, ok) => results.createDiv({ text, cls: ok ? 'vision-paste-ok' : 'vision-paste-failed' });
+        try {
+          for (const r of await this.plugin.testConnection()) line(`${r.model}: ${r.text}`, r.ok);
+        } catch (err) {
+          line(err.message || String(err), false);
+        }
+        b.setDisabled(false).setButtonText('Test');
+      }));
+    const results = test.infoEl.createDiv({ cls: 'vision-paste-test', attr: { 'aria-live': 'polite' } });
+
     new Setting(containerEl)
       .setName('Maximum image size')
-      .setDesc('Longer side in pixels. Larger screenshots are scaled down before sending; 0 sends them as they are.')
+      .setDesc('Longer side in pixels. Larger screenshots are scaled down before sending; 0 keeps their size. '
+        + 'Files above 1.5 MB are sent as JPEG when that is clearly smaller. Images saved in the vault are never changed.')
       .addText((t) => t.setValue(String(s.maxSide)).onChange(async (v) => {
         const n = parseInt(v, 10);
         s.maxSide = Number.isFinite(n) && n >= 0 ? n : VP.DEFAULT_SETTINGS.maxSide;
@@ -890,6 +1038,11 @@ class VisionPasteSettingTab extends PluginSettingTab {
         await save();
         this.display();
       }));
+    const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });
+    figureArea.rows = 9;
+    figureArea.value = s.figurePrompt;
+    figureArea.addEventListener('change', async () => { s.figurePrompt = figureArea.value; await save(); });
+
     new Setting(containerEl)
       .setName('Let the model think first')
       .setDesc('Can help with dense graphs, but takes much longer, and some models think until they run out of time. '
@@ -901,11 +1054,6 @@ class VisionPasteSettingTab extends PluginSettingTab {
       .setDesc('After the figure opens in the panel, the drawing is compared with the image once more, with thinking, and corrected in place. '
         + 'This goes on in the background for 10 seconds to 2½ minutes; you can edit or insert the figure meanwhile. It costs a second, longer request. Needs Figure Suite 1.5.0 or later.')
       .addToggle((t) => t.setValue(s.figureCheck).onChange(async (v) => { s.figureCheck = v; await save(); }));
-
-    const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });
-    figureArea.rows = 9;
-    figureArea.value = s.figurePrompt;
-    figureArea.addEventListener('change', async () => { s.figurePrompt = figureArea.value; await save(); });
   }
 }
 

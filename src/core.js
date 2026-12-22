@@ -230,19 +230,39 @@ VP.presetFor = function presetFor(settings) {
 VP.DIRECT_HINT = 'Answer right away, without deliberating or double-checking.';
 
 /**
+ * The ways to ask for thinking (think true) or against it (false), best first; each is tried
+ * when the server rejects the one before. 'plain' sends no switch.
+ * Anthropic: Claude 4.6 and later take "adaptive", and the newest reject both "enabled" and
+ * "disabled" (little effort is as close to off as they get). Older Claude models and the
+ * other models behind Anthropic-style gateways take a token budget.
+ */
+VP.thinkSteps = function thinkSteps(settings, think) {
+  if (think === undefined) return ['plain'];
+  if (settings.format !== 'anthropic') return ['switch', 'plain'];
+  const model = String(settings.model || '');
+  const claude = /claude/i.test(model);
+  if (!think) return claude ? ['disabled', 'effort', 'plain'] : ['disabled', 'plain'];
+  if (!claude) return ['enabled', 'plain'];
+  const old = /claude-(?:2|3|instant)|-4[-.][015](?!\d)|-4-20\d{6}/i.test(model);
+  return old ? ['enabled', 'adaptive', 'plain'] : ['adaptive', 'enabled', 'plain'];
+};
+
+/**
  * Build the HTTP request for one image.
  * image: { base64, mime } (mime like 'image/png'), or several of them in an array. prompt: the instruction; defaults to settings.prompt.
  * opts.think: true asks the model to reason first (Anthropic thinking, Gemini thinkingConfig;
  * OpenAI-compatible APIs decide it through the model). false asks it not to, with the
  * format's switch and DIRECT_HINT. Left out: nothing is added.
  * opts.brief: with think, ask for little effort (Anthropic's output_config).
+ * opts.how: which of VP.thinkSteps to use; the first when left out.
  * opts.plain: leave the switches out, for servers and models that reject them.
  * Returns { url, headers, body } with body already a JSON string.
  */
 VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
   const think = !!(opts && opts.think);
   const direct = !!opts && opts.think === false;
-  const plain = !!(opts && opts.plain);
+  const how = (opts && opts.plain && 'plain') || (opts && opts.how) || VP.thinkSteps(settings, opts && opts.think)[0];
+  const plain = how === 'plain';
   const images = [].concat(image);
   const base = VP.trimSlash(settings.baseUrl);
   const key = String(settings.apiKey || '').trim();
@@ -259,10 +279,11 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
       headers,
       body: JSON.stringify({
         model,
-        max_tokens: think ? 24000 : 8192,
-        ...(think && !plain ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
-        ...(think && !plain && opts.brief ? { output_config: { effort: 'low' } } : {}),
-        ...(direct && !plain ? { thinking: { type: 'disabled' } } : {}),
+        // With 'effort' the model still thinks a little, within the same limit.
+        max_tokens: think ? 24000 : how === 'effort' ? 16000 : 8192,
+        ...(how === 'enabled' ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
+        ...(how === 'adaptive' || how === 'disabled' ? { thinking: { type: how } } : {}),
+        ...(how === 'effort' || (think && !plain && opts.brief) ? { output_config: { effort: 'low' } } : {}),
         messages: [{
           role: 'user',
           content: [
@@ -378,6 +399,8 @@ VP.ask = async function ask(send, wait, settings, image, prompt, opts) {
   const o = Object.assign({}, opts);
   const seconds = o.seconds || (o.think ? VP.TIMEOUT.think : VP.TIMEOUT.direct);
   let again = !o.once;
+  const steps = VP.thinkSteps(settings, o.think);
+  if (o.plain || !steps.includes(o.how)) o.how = o.plain ? 'plain' : steps[0];
   for (;;) {
     const request = VP.buildRequest(settings, image, prompt, o);
     let problem;
@@ -392,16 +415,19 @@ VP.ask = async function ask(send, wait, settings, image, prompt, opts) {
       const ok = res.status >= 200 && res.status < 300;
       if (ok) {
         const text = VP.stripThinking(VP.parseResponse(settings.format, res.json));
-        if (text.trim()) return { text, truncated: VP.isTruncated(settings.format, res.json), plain: !!o.plain };
-        problem = new Error('The model returned no text.');
+        if (text.trim()) return { text, truncated: VP.isTruncated(settings.format, res.json), how: o.how, brief: !!o.brief };
+        // Some gateways (OpenRouter) report a failure of the model behind them as HTTP 200.
+        const failed = res.json && res.json.error;
+        const code = Number(failed && failed.code);
+        problem = new Error(failed ? VP.describeError(code >= 400 ? code : 500, res.json, res.text) : 'The model returned no text.');
       } else {
         problem = new Error(VP.describeError(res.status, res.json, res.text));
         if ((res.status === 400 || res.status === 422) && o.brief) {
           o.brief = false; // a model without effort levels can still think
           continue;
         }
-        if ((res.status === 400 || res.status === 422) && !o.plain && o.think !== undefined) {
-          o.plain = true;
+        if ((res.status === 400 || res.status === 422) && o.how !== 'plain') {
+          o.how = steps[steps.indexOf(o.how) + 1];
           continue;
         }
         if (res.status < 500 && res.status !== 408 && res.status !== 429) throw problem;
@@ -479,35 +505,108 @@ VP.fitAsBlock = function fitAsBlock(text, before, after) {
   return out;
 };
 
+/**
+ * The edit that puts `text` where the placeholder `tag` stands in `value`, or takes the
+ * placeholder away (text null): { from, to, insert, start, embed }, or null when it is gone.
+ * at: { text } of the image embed the placeholder was put below (null: it was pasted at the
+ * cursor); replaceEmbed: the text takes the embed's place. start: where the placeholder was
+ * put; embed: where that embed is (-1 when it cannot be found).
+ */
+VP.placeholderEdit = function placeholderEdit(value, tag, { at, replaceEmbed }, text) {
+  const offset = value.indexOf(tag);
+  if (offset < 0) return null;
+  const sep = at ? '\n\n' : '';
+  const start = sep && value.slice(0, offset).endsWith(sep) ? offset - sep.length : offset;
+  const end = offset + tag.length;
+  // The embed is on the line the placeholder was appended to.
+  let embed = at ? value.lastIndexOf(at.text, start) : -1;
+  if (embed >= 0 && value.slice(embed + at.text.length, start).includes('\n')) embed = -1;
+  if (text == null) return { from: start, to: end, insert: '', start, embed };
+  if (replaceEmbed && embed >= 0) {
+    // Drop the placeholder and put the text where the embed was: inline for one line, as a block otherwise.
+    const between = value.slice(embed + at.text.length, start);
+    const fitted = text.includes('\n') ? VP.fitAsBlock(text, value.slice(0, embed), between + value.slice(end)) : text;
+    return { from: embed, to: end, insert: fitted + between, start, embed };
+  }
+  const before = value.slice(0, offset);
+  const after = value.slice(end);
+  return { from: offset, to: end, insert: at ? VP.fitAsBlock(text, before, after) : VP.fitIntoLine(text, before, after), start, embed };
+};
+
+const LEFTOVER = /⏳ Transcribing image… \(([0-9a-z]+)\)/g;
+
+/**
+ * Placeholders nobody will fill any more (Obsidian was closed meanwhile): [{ from, to, embed }].
+ * active: the tags still waiting for an answer. from/to: what to delete, with the blank line put
+ * before it; embed: the offset of the image it belongs to, -1 when it came from the clipboard.
+ */
+VP.leftovers = function leftovers(value, active) {
+  const found = [];
+  for (const m of value.matchAll(LEFTOVER)) {
+    if (active && active.has(m[0])) continue;
+    let from = m.index;
+    let embed = -1;
+    if (value.slice(0, from).endsWith('\n\n')) {
+      const start = value.lastIndexOf('\n', from - 3) + 1;
+      const line = value.slice(start, from - 2);
+      const last = VP.findImageEmbeds(line).pop();
+      if (last) {
+        embed = start + last.from;
+        from -= 2;
+      }
+    }
+    found.push({ from, to: m.index + m[0].length, embed });
+  }
+  return found;
+};
+
+/** `value` without its leftover placeholders. */
+VP.removeLeftovers = function removeLeftovers(value, active) {
+  return VP.leftovers(value, active).reverse().reduce((text, l) => text.slice(0, l.from) + text.slice(l.to), value);
+};
+
+/** What the answer to the connection test says: the number drawn in the test picture was read or not. */
+VP.testVerdict = function testVerdict(answer, number, seconds) {
+  const said = String(answer).replace(/\s+/g, ' ').trim();
+  if (said.replace(/\D/g, '') === String(number)) return `works and reads images (${seconds} s)`;
+  return `answers, but did not read the test image, so it may not accept images. It said: ${said.slice(0, 80)}`;
+};
+
 /** Put the $$ of multi-line display math on lines of their own; code blocks stay as they are. */
 VP.splitDisplayMath = function splitDisplayMath(text) {
   const out = [];
   let fence = null;
   let open = null; // what stands before the $$ of the block being read: its indent and quote marks
+  let inItem = false; // the block starts right behind a list mark, so its lines need the item's indent
   for (const line of text.split('\n')) {
-    const f = line.match(fence ? FENCE : FENCE_START);
-    if (open == null && f) {
-      if (!fence) fence = f[1];
-      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
       out.push(line);
       continue;
     }
-    if (fence) { out.push(line); continue; }
+    const f = open == null && line.match(FENCE_START);
+    if (f) {
+      fence = f[1];
+      out.push(line);
+      continue;
+    }
     if (open == null) {
       const one = line.match(/^(\s*(?:>\s*)*)\$\$(.+?)\$\$\s*([.,;:。，；：]?)\s*$/);
-      const start = line.match(/^(\s*(?:>\s*)*)\$\$(.*)$/);
+      const start = line.match(/^(\s*(?:>\s*)*)((?:[-*+]|\d{1,9}[.)])\s+)?\$\$(.*)$/);
       if (one && !one[2].includes('$')) {
         out.push(`${one[1]}$$`, `${one[1]}${one[2].trim()}${one[3]}`, `${one[1]}$$`);
-      } else if (start && !start[2].includes('$')) {
-        open = start[1];
-        out.push(`${open}$$`);
-        if (start[2].trim()) out.push(`${open}${start[2].trim()}`);
+      } else if (start && !start[3].includes('$')) {
+        const mark = start[2] || '';
+        inItem = !!mark;
+        open = start[1] + ' '.repeat(mark.length);
+        out.push(`${start[1]}${mark}$$`);
+        if (start[3].trim()) out.push(`${open}${start[3].trim()}`);
       } else out.push(line);
       continue;
     }
     // Inside a quote every line of the formula needs the quote mark too.
     const quoted = open.includes('>');
-    const body = quoted ? line.replace(/^\s*(?:>\s*)+/, '') : line;
+    const body = quoted ? line.replace(/^\s*(?:>\s*)+/, '') : inItem && !line.startsWith(open) ? open + line.trimStart() : line;
     const end = body.match(/^(.*?)\$\$\s*(.*)$/);
     if (!end) {
       if (body.trim()) out.push(quoted ? open + body : body); // a blank line inside $$ breaks the block
@@ -524,7 +623,22 @@ VP.splitDisplayMath = function splitDisplayMath(text) {
 
 // The start of a code block, also right behind a list mark (3. ```). A block ends on a bare fence only.
 const FENCE_START = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(`{3,}(?!.*`)|~{3,})/;
-const FENCE = /^\s*(`{3,}|~{3,})/;
+const FENCE = /^\s*(`{3,}|~{3,})\s*$/;
+
+/** Whether `line` ends the code block that `fence` (its ``` or ~~~) started. "```js" does not. */
+function closesFence(line, fence) {
+  const m = line.match(FENCE);
+  return !!m && m[1][0] === fence[0] && m[1].length >= fence.length;
+}
+
+/** Whether a line after `lines` stands inside a fenced code block. */
+VP.insideFence = function insideFence(lines) {
+  let fence = null;
+  for (const line of lines) {
+    if (fence) { if (closesFence(line, fence)) fence = null; } else fence = (line.match(FENCE_START) || [])[1] || null;
+  }
+  return !!fence;
+};
 
 /** Printed line numbers (1, 2, 3 … in front of the lines) are not part of the code. */
 function dropLineNumbers(lines) {
@@ -689,21 +803,23 @@ VP.fixTitleMarks = function fixTitleMarks(text) {
  */
 VP.fixListIndent = function fixListIndent(text) {
   let open = []; // indents of the items the current line is nested in, as the model wrote them
-  let fence = false;
+  let fence = null;
   return text.split('\n').map((line) => {
     if (!line.trim()) return line;
     const lead = line.match(/^[ \t]*/)[0];
     const indent = lead.replace(/\t/g, '    ').length;
     const rest = line.slice(lead.length);
-    const mark = /^(?:`{3,}|~{3,})/.test(rest);
+    const opener = fence ? null : (rest.match(FENCE_START) || [])[1];
+    const mark = !!opener && rest.startsWith(opener);
     if (!fence && !mark && /^(?:[-*+]|\d{1,9}[.)])\s/.test(rest)) {
       open = open.filter((i) => i < indent).concat(indent);
-      if (FENCE_START.test(rest)) fence = true;
+      if (opener) fence = opener;
       return ' '.repeat((open.length - 1) * 4) + rest;
     }
     if (!fence) open = open.filter((i) => i < indent);
     const out = open.length ? ' '.repeat(Math.max(0, (open.length - 1) * 4 + indent - open[open.length - 1])) + rest : line;
-    if (mark) fence = !fence;
+    if (mark) fence = opener;
+    else if (fence && closesFence(line, fence)) fence = null;
     return out;
   }).join('\n');
 };
@@ -722,9 +838,10 @@ VP.normalizeMarkdown = function normalizeMarkdown(text) {
   if (fence && !/^```/m.test(fence[2]) && !(/^(?:text)?$/i.test(fence[1] || '') && looksLikeCode(fence[2]))) s = fence[2];
   s = VP.outsideCode(s, (part) => {
     let t = part;
-    t = t.replace(/^([ \t]*(?:>[ \t]*)+)\\\[([\s\S]*?)\\\]/gm, (_, quote, inner) => `${quote}$$\n${inner.trim()}\n$$`);
-    t = t.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
-    t = t.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
+    // The \\[4pt] of a row break is not the start of a formula (nor \\( after one).
+    t = t.replace(/^([ \t]*(?:>[ \t]*)+)\\\[((?:\\[^\]]|[^\\])*?)\\\]/gm, (_, quote, inner) => `${quote}$$\n${inner.trim()}\n$$`);
+    t = t.replace(/\\\\|\\\[((?:\\[^\]]|[^\\])*?)\\\]/g, (all, inner) => (inner == null ? all : `\n$$\n${inner.trim()}\n$$\n`));
+    t = t.replace(/\\\\|\\\(((?:\\[^)]|[^\\])*?)\\\)/g, (all, inner) => (inner == null ? all : `$${inner.trim()}$`));
     // Page furniture and layout tags some models add.
     t = t.replace(/<div[^<>]*>\s*\d+(?:\s*\/\s*\d+)?\s*<\/div>/gi, ''); // a page number
     t = t.replace(LAYOUT_TAG, '');
@@ -788,7 +905,8 @@ VP.pseudoBlock = function pseudoBlock(latex) {
     const opts = line.match(/^\\begin\{algorithmic\}(\[\d+\])?/);
     if (opts) { numbering = opts[1] || ''; continue; }
     if (/^\\end\{algorithmic\}/.test(line)) continue;
-    const cap = line.match(/^\\caption\{(.*)\}\s*$/);
+    if (!body.length && /^\\label\{[^{}]*\}$/.test(line)) continue;
+    const cap = line.match(/^\\caption\{(.*?)\}(?:\s*\\label\{[^{}]*\})?\s*$/);
     if (cap && !body.length) { caption = cap[1].trim(); continue; }
     body.push(raw);
   }
@@ -853,10 +971,10 @@ VP.outsideCode = function outsideCode(text, fn) {
     buf = [];
   };
   for (const line of lines) {
-    const m = line.match(fence ? FENCE : FENCE_START);
+    const m = fence ? null : line.match(FENCE_START);
     if (fence) {
       parts.push(line);
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.trim().slice(m[1].length).trim()) fence = null;
+      if (closesFence(line, fence)) fence = null;
     } else if (m) {
       flush();
       fence = m[1];
@@ -927,7 +1045,10 @@ VP.fixAiMarkdown = function fixAiMarkdown(text, opts) {
   if (fm) { front = fm[0]; s = s.slice(front.length); }
 
   s = VP.outsideCode(s, (t) => {
-    t = t.replace(/[​‌‍⁠﻿]/g, '').replace(/[  ]/g, ' ');
+    t = t.replace(/[\u200b\u2060\ufeff]/g, '').replace(/[\u00a0\u202f]/g, ' ');
+    // A joiner between two emoji makes one of them (a family, a flag); anywhere else it is noise.
+    t = t.replace(/[\u200c\u200d]/g, (ch, i, all) => (ch === '\u200d' && /(?:\p{Extended_Pictographic}|\ufe0f|[\u{1f3fb}-\u{1f3ff}])$/u.test(all.slice(Math.max(0, i - 2), i))
+      && /^(?:\p{Extended_Pictographic}|[\u2640\u2642])/u.test(all.slice(i + 1, i + 3)) ? ch : ''));
     // ChatGPT citation markers, then private-use characters around them; DeepSeek [citation:N].
     t = t.replace(/[a-z_]*[^]*/g, '').replace(/[-]/g, '');
     t = t.replace(/【\d+(?::\d+)?†[^】\n]*】/g, '').replace(/\[citation:\s*\d+(?:\s*,\s*\d+)*\]/gi, '');
@@ -936,9 +1057,10 @@ VP.fixAiMarkdown = function fixAiMarkdown(text, opts) {
     if (!fromHtml) {
       // \[ and \] on lines of their own (often indented under a list item).
       t = t.replace(/^([ \t>]*)\\\[[ \t]*$/gm, '$1$$$$').replace(/^([ \t>]*)\\\][ \t]*$/gm, '$1$$$$');
-      t = t.replace(/\\\[([^\n]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `$$${inner.trim()}$$` : m));
-      t = t.replace(/\\\[([\s\S]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `\n$$\n${inner.trim()}\n$$\n` : m));
-      t = t.replace(/\\\(([^\n]*?)\\\)/g, (m, inner) => (inner.trim() ? `$${inner.trim()}$` : m));
+      // Not the \\[4pt] of a row break.
+      t = t.replace(/\\\\|\\\[((?:\\[^\]\n]|[^\\\n])*?)\\\]/g, (m, inner) => (inner != null && looksTex(inner) ? `$$${inner.trim()}$$` : m));
+      t = t.replace(/\\\\|\\\[((?:\\[^\]]|[^\\])*?)\\\]/g, (m, inner) => (inner != null && looksTex(inner) ? `\n$$\n${inner.trim()}\n$$\n` : m));
+      t = t.replace(/\\\\|\\\(((?:\\[^)\n]|[^\\\n])*?)\\\)/g, (m, inner) => (inner && inner.trim() ? `$${inner.trim()}$` : m));
     }
     // $$x$$ alone on a line → a block, keeping the line's indent.
     t = t.replace(/^([ \t>]*)\$\$([^\n$]+)\$\$[ \t]*$/gm, (_, ind, inner) => `${ind}$$\n${ind}${inner.trim()}\n${ind}$$`);
@@ -1306,10 +1428,10 @@ VP.findImageEmbeds = function findImageEmbeds(line) {
   const out = [];
   const text = String(line || '');
   for (const m of text.matchAll(/!\[\[([^\]|#^]+)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]/g)) {
-    const link = m[1].trim();
+    const link = m[1].trim().replace(/\\$/, ''); // in a table the pipe is escaped: ![[a.png\|300]]
     if (VP.isImagePath(link)) out.push({ from: m.index, to: m.index + m[0].length, link, external: false });
   }
-  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) {
+  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) {
     let link = (m[1] || m[2]).trim();
     const external = /^https?:\/\//i.test(link);
     if (!external) { try { link = decodeURIComponent(link); } catch (e) { /* keep as written */ } }

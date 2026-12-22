@@ -240,6 +240,16 @@ eq(G('graph\n  r -- m "p" left\n  a -> c above'), 'graph\n  r -- m "p"\n  a -> c
 eq(G('array A\n  1 2\n  index: none'), 'array A index=none\n  1 2', 'index switch moved to the header');
 eq(VP.problemScore([{ warn: true }, { warn: true }]) < VP.problemScore([{ msg: 'x' }]), true, 'errors outweigh warnings');
 
+// ---- leftover placeholders
+{
+  const tag = (x) => `⏳ Transcribing image… (${x})`;
+  const note = `a ![[p.png]]\n\n${tag('m1')}\nb ${tag('m2')} c\n\n${tag('m3')}`;
+  eq(VP.leftovers(note, new Set([tag('m2')])).map((l) => l.embed), [2, -1], 'the image a placeholder belongs to; one in use is skipped');
+  eq(VP.removeLeftovers(note), 'a ![[p.png]]\nb  c\n\n', 'removed, with the blank line put before them');
+  eq(VP.removeLeftovers('⏳ Transcribing image… is what it says'), '⏳ Transcribing image… is what it says', 'only real placeholders');
+  eq([VP.testVerdict('4 729.', 4729, '1.0'), VP.testVerdict('I cannot see', 4729, '1.0').startsWith('answers, but')], ['works and reads images (1.0 s)', true], 'connection test verdict');
+}
+
 // ---- asking: what goes wrong and what is done about it
 (async () => {
   const ok = (text, extra) => ({ status: 200, json: { content: [{ type: 'text', text }], ...extra } });
@@ -251,7 +261,7 @@ eq(VP.problemScore([{ warn: true }, { warn: true }]) < VP.problemScore([{ msg: '
     return { out, n: sent.length, sent };
   };
   let r = await run([{ status: 400, json: { error: { message: 'thinking: unknown' } } }, ok('hi')], { think: false });
-  eq([r.out, r.n, 'thinking' in r.sent[1].body], [{ text: 'hi', truncated: false, plain: true }, 2, false], 'switch rejected: asked without it');
+  eq([r.out, r.n, 'thinking' in r.sent[1].body], [{ text: 'hi', truncated: false, how: 'plain', brief: false }, 2, false], 'switch rejected: asked without it');
   r = await run([{ status: 400, json: { error: 'no images' } }, { status: 400, json: { error: 'no images' } }], { think: false });
   eq([r.n, /no images/.test(r.out)], [2, true], 'a real 400 is reported');
   r = await run([{ status: 502, json: null, text: 'bad gateway' }, ok('hi')], { think: false });
@@ -266,6 +276,22 @@ eq(VP.problemScore([{ warn: true }, { warn: true }]) < VP.problemScore([{ msg: '
   eq([r.n, /Could not reach/.test(r.out)], [2, true], 'unreachable server');
   r = await run([ok('half', { stop_reason: 'max_tokens' })], { think: false });
   eq(r.out.truncated, true, 'truncation reported');
+
+  // thinking switches by model: what each Claude generation takes
+  const bad = { status: 400, json: { error: { message: 'thinking.type' } } };
+  const steps = async (model, answers, opts) => {
+    const sent = [];
+    const send = async (request) => { const b = JSON.parse(request.body); sent.push([(b.thinking && b.thinking.type) || '', (b.output_config && b.output_config.effort) || ''].join('/')); return answers[sent.length - 1]; };
+    const out = await VP.ask(send, async () => {}, { ...st, model }, img, 'p', opts);
+    return [sent, out.how];
+  };
+  eq(await steps('claude-opus-5-6', [ok('x')], { think: true }), [['adaptive/'], 'adaptive'], 'new Claude: adaptive thinking');
+  eq(await steps('claude-opus-5-6', [bad, ok('x')], { think: false }), [['disabled/', '/low'], 'effort'], 'new Claude: little effort where thinking cannot be turned off');
+  eq(await steps('claude-haiku-4-5-20251001', [bad, ok('x')], { think: true, brief: true }), [['enabled/low', 'enabled/'], 'enabled'], 'Claude 4.5: a budget');
+  eq(await steps('anthropic/claude-sonnet-4.6', [bad, bad, ok('x')], { think: true }), [['adaptive/', 'enabled/', '/'], 'plain'], 'a gateway that knows no switch');
+  eq(await steps('deepseek-v4', [ok('x')], { think: true }), [['enabled/'], 'enabled'], 'other models keep the budget');
+  eq(await steps('claude-opus-5-6', [ok('x')], { think: false, how: 'effort' }), [['/low'], 'effort'], 'what worked last time is used at once');
+  eq(['claude-3-7-sonnet-latest', 'claude-sonnet-4-20250514', 'claude-opus-4-1', 'claude-opus-4-8', 'claude-haiku-5-5'].map((model) => VP.thinkSteps({ format: 'anthropic', model }, true)[0]), ['enabled', 'enabled', 'enabled', 'adaptive', 'adaptive'], 'first choice by generation');
 
   // the backup model
   const later = (ms, v) => () => new Promise((res, rej) => setTimeout(() => (v instanceof Error ? rej(v) : res(v)), ms));
@@ -388,3 +414,35 @@ eq([JSON.parse(two.body).messages[0].content.map((c) => c.type), JSON.parse(two.
   eq(VP.bigChange('graph\n  a\n  b\n  a -> b', 'graph\n  a\n  b\n  c\n  a -> b\n  b -> c\n  c -> a'), true, 'twice as long: a rebuild');
   eq([VP.choice('B'), VP.choice('Drawing A misses a node, so: A'), VP.choice('neither')], ['B', 'A', ''], 'reads the chosen letter');
 }
+
+/* ---- regressions: row breaks, fences, lists, embeds, placeholder ---- */
+{
+  const matrix = '$$\n\\begin{aligned}\na &= b \\\\[4pt]\nc &= d \\\\[2pt]\n\\end{aligned}\n$$\n\nand \\(x\\)';
+  eq(VP.normalizeMarkdown(matrix), matrix.replace('\\(x\\)', '$x$'), 'row break \\\\[4pt] is not a formula start');
+  eq(VP.fixAiMarkdown('\\[\na=1 \\\\[4pt]\nb=2\n\\]'), '$$\na=1 \\\\[4pt]\nb=2\n$$', 'AI text: row break inside \\[ \\]');
+  eq(VP.fixAiMarkdown('so \\[x^2\\] and \\(y\\)\\(z\\)'), 'so $$x^2$$ and $y$$z$', 'AI text: delimiters next to each other');
+  eq(VP.normalizeMarkdown('- $$\n  x=1\n  $$\n- next\n\ntext $y$ end'), '- $$\n  x=1\n  $$\n- next\n\ntext $y$ end', 'display math right behind a list mark');
+  eq(VP.splitDisplayMath('1. $$\nx=1\n$$\nend'), '1. $$\n   x=1\n   $$\nend', 'flush-left formula in a list item is indented');
+  eq(VP.splitDisplayMath('```md\n```js\n$$x$$\n```\n$$y$$'), '```md\n```js\n$$x$$\n```\n$$\ny\n$$', '```js does not close a fence');
+  eq(VP.fixListIndent('```md\n```js\n- a\n  - b\n```\n- a\n  - b'), '```md\n```js\n- a\n  - b\n```\n- a\n    - b', 'list indent outside the fence only');
+  eq([['```'], ['```js', 'x', '```'], ['- ```js'], ['```x```'], ['```md', '```js']].map((l) => VP.insideFence(l)), [true, false, true, false, true], 'insideFence');
+  eq(VP.fixAiMarkdown('👨\u200d👩\u200d👧 ❤\ufe0f\u200d🔥 a\u200db\u200bc'), '👨\u200d👩\u200d👧 ❤\ufe0f\u200d🔥 abc', 'joined emoji stay whole');
+  eq(VP.findImageEmbeds('| ![[a.png\\|300]] | ![x](img(1).png) |').map((e) => e.link), ['a.png', 'img(1).png'], 'embeds in tables and with parentheses');
+  eq(VP.normalizePseudocode('\\begin{algorithm}\n\\caption{A {B}}\\label{alg:a}\n\\begin{algorithmic}\n\\State $x$\n\\end{algorithmic}\n\\end{algorithm}').split('\n')[2], '\\caption{A {B}}', 'caption followed by a label');
+
+  const put = (value, where, text) => { const e = VP.placeholderEdit(value, 'TAG', where, text); return e && value.slice(0, e.from) + e.insert + value.slice(e.to); };
+  const at = { text: '![[a.png]]' };
+  eq(put('x TAG y', { at: null }, 'one'), 'x one y', 'placeholder: at the cursor');
+  eq(put('x ![[a.png]] z\n\nTAG\nend', { at, replaceEmbed: false }, null), 'x ![[a.png]] z\nend', 'placeholder: removed');
+  eq(put('![[a.png]]\n\nTAG', { at, replaceEmbed: false }, 'a\nb'), '![[a.png]]\n\na\nb', 'placeholder: below the embed');
+  eq(put('x ![[a.png]] z\n\nTAG\nend', { at, replaceEmbed: true }, 'one'), 'x one z\nend', 'placeholder: embed replaced inline');
+  eq(put('nothing', { at: null }, 'one'), null, 'placeholder: gone');
+}
+
+(async () => {
+  let message = '';
+  try {
+    await VP.ask(async () => ({ status: 200, json: { error: { code: 429, message: 'slow down' } }, text: '' }), async () => {}, VP.DEFAULT_SETTINGS, { mime: 'image/png', data: '' }, 'p', { once: true });
+  } catch (err) { message = err.message; }
+  eq(message, 'Rate limited or out of quota: slow down', 'an error inside HTTP 200 is shown');
+})();

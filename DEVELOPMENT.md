@@ -16,6 +16,8 @@ vision-paste/
 │   └── styles.css
 └── tests/
     ├── test-core.js   ← 离线测试，CI 也跑
+    ├── test-main.js   ← 用假的 Obsidian 跑识别流程（等待时切换、关闭、编辑笔记），CI 也跑
+    ├── test-clip.js   ← 剪贴板 HTML 的测试，需要 jsdom（不进 CI）
     └── live.js        ← 用真实 API 识别一张图（不进 CI）
 ```
 
@@ -24,6 +26,8 @@ vision-paste/
 ```bash
 python3 build.py
 node tests/test-core.js
+node tests/test-main.js
+npm install --no-save jsdom && node tests/test-clip.js   # 改了 clip.js 时；也可以用 JSDOM=<jsdom 路径>
 ```
 
 真实 API 测试（和插件用同一套请求代码）：
@@ -60,6 +64,9 @@ VP_FORMAT=openai VP_BASE_URL=http://127.0.0.1:3425/v1 VP_MODEL=deepseek/deepseek
 - 三种格式只在 `VP.buildRequest` / `VP.parseResponse` 里分支：OpenAI 是 `image_url` 的 data URL，Anthropic 是 `source.base64`（必须带 `max_tokens` 和 `anthropic-version`），Gemini 是 `inline_data`，key 放 `x-goog-api-key` 头而不是 URL。
 - OpenAI 兼容请求不带 `temperature` / `max_tokens`：一些推理模型会拒绝这些参数。
 - 解析时跳过 Anthropic 的 `thinking` 块和 Gemini 的 `thought` 部分。
+- 思考开关由 `VP.thinkSteps` 按模型给出先后顺序，`VP.ask` 被 400/422 拒绝时换下一个，`askOne` 把结果记在 `accepted` 里（到插件重载为止）。依据是 2026-12 的官方文档：Claude 4.6 起用 `adaptive`；4.7 起拒绝 `enabled`，较新的多数还拒绝 `disabled`；4.5 及以前只认 `enabled`。名字里没有 claude 的模型仍用 `enabled`，因为经路由组实测过的是它。
+- 图片在 `prepareImage` 里处理：超过 1.5 MB 且 JPEG 小三成以上时改发 JPEG，超过 3.6 MB 继续缩小（base64 后约 5 MB，Amazon Bedrock 的上限）。
+- 右键子菜单用 `item.setSubmenu()`，不在 Obsidian 公开的 API 里；没有这个方法时退回单独一项“Paste image (detect type)”。
 - 占位符带时间戳，结果返回时按文本查找替换，期间用户继续编辑不受影响；找不到就写入剪贴板。
 - 伪代码模式只换提示词和清理函数：`VP.normalizePseudocode` 取出代码块内的内容、按 `\begin{algorithm}` 拆成多个块（没有环境就自动包上），`VP.indentAlgorithmic` 按开/中/闭命令重新缩进（`\Case`/`\Default` 会先关掉上一个 case）。输出格式就是 Pseudocode Suite 保存的格式。
 - 粘贴为图：通过 `app.plugins.getPlugin('figure-suite').api`（Figure Suite 1.2.0 起提供，`version: 1`）拿到 `syntaxReference(lang)`、`check(source)`、`open(source)`。提示词 = 设置里的指令 + Figure Suite 的语法手册（约 17 KB），所以手册更新后这里自动跟上。`VP.normalizeFigureSource` 先修掉模型反复犯的写法错误（反斜杠写两遍、树标签没加引号、`graph box`、`index: none` 等）。`VP.applyHints` 按提示里给出的数值直接改（如 `graph r=`）。`check` 还有错误（或 30 秒内还有警告）时，带着信息最多再问三次（`VP.FIX_ROUNDS`），只在 `VP.problemScore` 更低时采用；开着“先思考”但超时或没有源码时，不思考再问一次。最后用 `open` 打开 Figure Suite 面板，由用户核对后 Insert。自动判断类型时如果仍有错误，就直接贴原图。

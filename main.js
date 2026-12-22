@@ -244,19 +244,39 @@ VP.presetFor = function presetFor(settings) {
 VP.DIRECT_HINT = 'Answer right away, without deliberating or double-checking.';
 
 /**
+ * The ways to ask for thinking (think true) or against it (false), best first; each is tried
+ * when the server rejects the one before. 'plain' sends no switch.
+ * Anthropic: Claude 4.6 and later take "adaptive", and the newest reject both "enabled" and
+ * "disabled" (little effort is as close to off as they get). Older Claude models and the
+ * other models behind Anthropic-style gateways take a token budget.
+ */
+VP.thinkSteps = function thinkSteps(settings, think) {
+  if (think === undefined) return ['plain'];
+  if (settings.format !== 'anthropic') return ['switch', 'plain'];
+  const model = String(settings.model || '');
+  const claude = /claude/i.test(model);
+  if (!think) return claude ? ['disabled', 'effort', 'plain'] : ['disabled', 'plain'];
+  if (!claude) return ['enabled', 'plain'];
+  const old = /claude-(?:2|3|instant)|-4[-.][015](?!\d)|-4-20\d{6}/i.test(model);
+  return old ? ['enabled', 'adaptive', 'plain'] : ['adaptive', 'enabled', 'plain'];
+};
+
+/**
  * Build the HTTP request for one image.
  * image: { base64, mime } (mime like 'image/png'), or several of them in an array. prompt: the instruction; defaults to settings.prompt.
  * opts.think: true asks the model to reason first (Anthropic thinking, Gemini thinkingConfig;
  * OpenAI-compatible APIs decide it through the model). false asks it not to, with the
  * format's switch and DIRECT_HINT. Left out: nothing is added.
  * opts.brief: with think, ask for little effort (Anthropic's output_config).
+ * opts.how: which of VP.thinkSteps to use; the first when left out.
  * opts.plain: leave the switches out, for servers and models that reject them.
  * Returns { url, headers, body } with body already a JSON string.
  */
 VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
   const think = !!(opts && opts.think);
   const direct = !!opts && opts.think === false;
-  const plain = !!(opts && opts.plain);
+  const how = (opts && opts.plain && 'plain') || (opts && opts.how) || VP.thinkSteps(settings, opts && opts.think)[0];
+  const plain = how === 'plain';
   const images = [].concat(image);
   const base = VP.trimSlash(settings.baseUrl);
   const key = String(settings.apiKey || '').trim();
@@ -273,10 +293,11 @@ VP.buildRequest = function buildRequest(settings, image, prompt, opts) {
       headers,
       body: JSON.stringify({
         model,
-        max_tokens: think ? 24000 : 8192,
-        ...(think && !plain ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
-        ...(think && !plain && opts.brief ? { output_config: { effort: 'low' } } : {}),
-        ...(direct && !plain ? { thinking: { type: 'disabled' } } : {}),
+        // With 'effort' the model still thinks a little, within the same limit.
+        max_tokens: think ? 24000 : how === 'effort' ? 16000 : 8192,
+        ...(how === 'enabled' ? { thinking: { type: 'enabled', budget_tokens: 12000 } } : {}),
+        ...(how === 'adaptive' || how === 'disabled' ? { thinking: { type: how } } : {}),
+        ...(how === 'effort' || (think && !plain && opts.brief) ? { output_config: { effort: 'low' } } : {}),
         messages: [{
           role: 'user',
           content: [
@@ -392,6 +413,8 @@ VP.ask = async function ask(send, wait, settings, image, prompt, opts) {
   const o = Object.assign({}, opts);
   const seconds = o.seconds || (o.think ? VP.TIMEOUT.think : VP.TIMEOUT.direct);
   let again = !o.once;
+  const steps = VP.thinkSteps(settings, o.think);
+  if (o.plain || !steps.includes(o.how)) o.how = o.plain ? 'plain' : steps[0];
   for (;;) {
     const request = VP.buildRequest(settings, image, prompt, o);
     let problem;
@@ -406,16 +429,19 @@ VP.ask = async function ask(send, wait, settings, image, prompt, opts) {
       const ok = res.status >= 200 && res.status < 300;
       if (ok) {
         const text = VP.stripThinking(VP.parseResponse(settings.format, res.json));
-        if (text.trim()) return { text, truncated: VP.isTruncated(settings.format, res.json), plain: !!o.plain };
-        problem = new Error('The model returned no text.');
+        if (text.trim()) return { text, truncated: VP.isTruncated(settings.format, res.json), how: o.how, brief: !!o.brief };
+        // Some gateways (OpenRouter) report a failure of the model behind them as HTTP 200.
+        const failed = res.json && res.json.error;
+        const code = Number(failed && failed.code);
+        problem = new Error(failed ? VP.describeError(code >= 400 ? code : 500, res.json, res.text) : 'The model returned no text.');
       } else {
         problem = new Error(VP.describeError(res.status, res.json, res.text));
         if ((res.status === 400 || res.status === 422) && o.brief) {
           o.brief = false; // a model without effort levels can still think
           continue;
         }
-        if ((res.status === 400 || res.status === 422) && !o.plain && o.think !== undefined) {
-          o.plain = true;
+        if ((res.status === 400 || res.status === 422) && o.how !== 'plain') {
+          o.how = steps[steps.indexOf(o.how) + 1];
           continue;
         }
         if (res.status < 500 && res.status !== 408 && res.status !== 429) throw problem;
@@ -493,35 +519,108 @@ VP.fitAsBlock = function fitAsBlock(text, before, after) {
   return out;
 };
 
+/**
+ * The edit that puts `text` where the placeholder `tag` stands in `value`, or takes the
+ * placeholder away (text null): { from, to, insert, start, embed }, or null when it is gone.
+ * at: { text } of the image embed the placeholder was put below (null: it was pasted at the
+ * cursor); replaceEmbed: the text takes the embed's place. start: where the placeholder was
+ * put; embed: where that embed is (-1 when it cannot be found).
+ */
+VP.placeholderEdit = function placeholderEdit(value, tag, { at, replaceEmbed }, text) {
+  const offset = value.indexOf(tag);
+  if (offset < 0) return null;
+  const sep = at ? '\n\n' : '';
+  const start = sep && value.slice(0, offset).endsWith(sep) ? offset - sep.length : offset;
+  const end = offset + tag.length;
+  // The embed is on the line the placeholder was appended to.
+  let embed = at ? value.lastIndexOf(at.text, start) : -1;
+  if (embed >= 0 && value.slice(embed + at.text.length, start).includes('\n')) embed = -1;
+  if (text == null) return { from: start, to: end, insert: '', start, embed };
+  if (replaceEmbed && embed >= 0) {
+    // Drop the placeholder and put the text where the embed was: inline for one line, as a block otherwise.
+    const between = value.slice(embed + at.text.length, start);
+    const fitted = text.includes('\n') ? VP.fitAsBlock(text, value.slice(0, embed), between + value.slice(end)) : text;
+    return { from: embed, to: end, insert: fitted + between, start, embed };
+  }
+  const before = value.slice(0, offset);
+  const after = value.slice(end);
+  return { from: offset, to: end, insert: at ? VP.fitAsBlock(text, before, after) : VP.fitIntoLine(text, before, after), start, embed };
+};
+
+const LEFTOVER = /⏳ Transcribing image… \(([0-9a-z]+)\)/g;
+
+/**
+ * Placeholders nobody will fill any more (Obsidian was closed meanwhile): [{ from, to, embed }].
+ * active: the tags still waiting for an answer. from/to: what to delete, with the blank line put
+ * before it; embed: the offset of the image it belongs to, -1 when it came from the clipboard.
+ */
+VP.leftovers = function leftovers(value, active) {
+  const found = [];
+  for (const m of value.matchAll(LEFTOVER)) {
+    if (active && active.has(m[0])) continue;
+    let from = m.index;
+    let embed = -1;
+    if (value.slice(0, from).endsWith('\n\n')) {
+      const start = value.lastIndexOf('\n', from - 3) + 1;
+      const line = value.slice(start, from - 2);
+      const last = VP.findImageEmbeds(line).pop();
+      if (last) {
+        embed = start + last.from;
+        from -= 2;
+      }
+    }
+    found.push({ from, to: m.index + m[0].length, embed });
+  }
+  return found;
+};
+
+/** `value` without its leftover placeholders. */
+VP.removeLeftovers = function removeLeftovers(value, active) {
+  return VP.leftovers(value, active).reverse().reduce((text, l) => text.slice(0, l.from) + text.slice(l.to), value);
+};
+
+/** What the answer to the connection test says: the number drawn in the test picture was read or not. */
+VP.testVerdict = function testVerdict(answer, number, seconds) {
+  const said = String(answer).replace(/\s+/g, ' ').trim();
+  if (said.replace(/\D/g, '') === String(number)) return `works and reads images (${seconds} s)`;
+  return `answers, but did not read the test image, so it may not accept images. It said: ${said.slice(0, 80)}`;
+};
+
 /** Put the $$ of multi-line display math on lines of their own; code blocks stay as they are. */
 VP.splitDisplayMath = function splitDisplayMath(text) {
   const out = [];
   let fence = null;
   let open = null; // what stands before the $$ of the block being read: its indent and quote marks
+  let inItem = false; // the block starts right behind a list mark, so its lines need the item's indent
   for (const line of text.split('\n')) {
-    const f = line.match(fence ? FENCE : FENCE_START);
-    if (open == null && f) {
-      if (!fence) fence = f[1];
-      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
       out.push(line);
       continue;
     }
-    if (fence) { out.push(line); continue; }
+    const f = open == null && line.match(FENCE_START);
+    if (f) {
+      fence = f[1];
+      out.push(line);
+      continue;
+    }
     if (open == null) {
       const one = line.match(/^(\s*(?:>\s*)*)\$\$(.+?)\$\$\s*([.,;:。，；：]?)\s*$/);
-      const start = line.match(/^(\s*(?:>\s*)*)\$\$(.*)$/);
+      const start = line.match(/^(\s*(?:>\s*)*)((?:[-*+]|\d{1,9}[.)])\s+)?\$\$(.*)$/);
       if (one && !one[2].includes('$')) {
         out.push(`${one[1]}$$`, `${one[1]}${one[2].trim()}${one[3]}`, `${one[1]}$$`);
-      } else if (start && !start[2].includes('$')) {
-        open = start[1];
-        out.push(`${open}$$`);
-        if (start[2].trim()) out.push(`${open}${start[2].trim()}`);
+      } else if (start && !start[3].includes('$')) {
+        const mark = start[2] || '';
+        inItem = !!mark;
+        open = start[1] + ' '.repeat(mark.length);
+        out.push(`${start[1]}${mark}$$`);
+        if (start[3].trim()) out.push(`${open}${start[3].trim()}`);
       } else out.push(line);
       continue;
     }
     // Inside a quote every line of the formula needs the quote mark too.
     const quoted = open.includes('>');
-    const body = quoted ? line.replace(/^\s*(?:>\s*)+/, '') : line;
+    const body = quoted ? line.replace(/^\s*(?:>\s*)+/, '') : inItem && !line.startsWith(open) ? open + line.trimStart() : line;
     const end = body.match(/^(.*?)\$\$\s*(.*)$/);
     if (!end) {
       if (body.trim()) out.push(quoted ? open + body : body); // a blank line inside $$ breaks the block
@@ -538,7 +637,22 @@ VP.splitDisplayMath = function splitDisplayMath(text) {
 
 // The start of a code block, also right behind a list mark (3. ```). A block ends on a bare fence only.
 const FENCE_START = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(`{3,}(?!.*`)|~{3,})/;
-const FENCE = /^\s*(`{3,}|~{3,})/;
+const FENCE = /^\s*(`{3,}|~{3,})\s*$/;
+
+/** Whether `line` ends the code block that `fence` (its ``` or ~~~) started. "```js" does not. */
+function closesFence(line, fence) {
+  const m = line.match(FENCE);
+  return !!m && m[1][0] === fence[0] && m[1].length >= fence.length;
+}
+
+/** Whether a line after `lines` stands inside a fenced code block. */
+VP.insideFence = function insideFence(lines) {
+  let fence = null;
+  for (const line of lines) {
+    if (fence) { if (closesFence(line, fence)) fence = null; } else fence = (line.match(FENCE_START) || [])[1] || null;
+  }
+  return !!fence;
+};
 
 /** Printed line numbers (1, 2, 3 … in front of the lines) are not part of the code. */
 function dropLineNumbers(lines) {
@@ -703,21 +817,23 @@ VP.fixTitleMarks = function fixTitleMarks(text) {
  */
 VP.fixListIndent = function fixListIndent(text) {
   let open = []; // indents of the items the current line is nested in, as the model wrote them
-  let fence = false;
+  let fence = null;
   return text.split('\n').map((line) => {
     if (!line.trim()) return line;
     const lead = line.match(/^[ \t]*/)[0];
     const indent = lead.replace(/\t/g, '    ').length;
     const rest = line.slice(lead.length);
-    const mark = /^(?:`{3,}|~{3,})/.test(rest);
+    const opener = fence ? null : (rest.match(FENCE_START) || [])[1];
+    const mark = !!opener && rest.startsWith(opener);
     if (!fence && !mark && /^(?:[-*+]|\d{1,9}[.)])\s/.test(rest)) {
       open = open.filter((i) => i < indent).concat(indent);
-      if (FENCE_START.test(rest)) fence = true;
+      if (opener) fence = opener;
       return ' '.repeat((open.length - 1) * 4) + rest;
     }
     if (!fence) open = open.filter((i) => i < indent);
     const out = open.length ? ' '.repeat(Math.max(0, (open.length - 1) * 4 + indent - open[open.length - 1])) + rest : line;
-    if (mark) fence = !fence;
+    if (mark) fence = opener;
+    else if (fence && closesFence(line, fence)) fence = null;
     return out;
   }).join('\n');
 };
@@ -736,9 +852,10 @@ VP.normalizeMarkdown = function normalizeMarkdown(text) {
   if (fence && !/^```/m.test(fence[2]) && !(/^(?:text)?$/i.test(fence[1] || '') && looksLikeCode(fence[2]))) s = fence[2];
   s = VP.outsideCode(s, (part) => {
     let t = part;
-    t = t.replace(/^([ \t]*(?:>[ \t]*)+)\\\[([\s\S]*?)\\\]/gm, (_, quote, inner) => `${quote}$$\n${inner.trim()}\n$$`);
-    t = t.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
-    t = t.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
+    // The \\[4pt] of a row break is not the start of a formula (nor \\( after one).
+    t = t.replace(/^([ \t]*(?:>[ \t]*)+)\\\[((?:\\[^\]]|[^\\])*?)\\\]/gm, (_, quote, inner) => `${quote}$$\n${inner.trim()}\n$$`);
+    t = t.replace(/\\\\|\\\[((?:\\[^\]]|[^\\])*?)\\\]/g, (all, inner) => (inner == null ? all : `\n$$\n${inner.trim()}\n$$\n`));
+    t = t.replace(/\\\\|\\\(((?:\\[^)]|[^\\])*?)\\\)/g, (all, inner) => (inner == null ? all : `$${inner.trim()}$`));
     // Page furniture and layout tags some models add.
     t = t.replace(/<div[^<>]*>\s*\d+(?:\s*\/\s*\d+)?\s*<\/div>/gi, ''); // a page number
     t = t.replace(LAYOUT_TAG, '');
@@ -802,7 +919,8 @@ VP.pseudoBlock = function pseudoBlock(latex) {
     const opts = line.match(/^\\begin\{algorithmic\}(\[\d+\])?/);
     if (opts) { numbering = opts[1] || ''; continue; }
     if (/^\\end\{algorithmic\}/.test(line)) continue;
-    const cap = line.match(/^\\caption\{(.*)\}\s*$/);
+    if (!body.length && /^\\label\{[^{}]*\}$/.test(line)) continue;
+    const cap = line.match(/^\\caption\{(.*?)\}(?:\s*\\label\{[^{}]*\})?\s*$/);
     if (cap && !body.length) { caption = cap[1].trim(); continue; }
     body.push(raw);
   }
@@ -867,10 +985,10 @@ VP.outsideCode = function outsideCode(text, fn) {
     buf = [];
   };
   for (const line of lines) {
-    const m = line.match(fence ? FENCE : FENCE_START);
+    const m = fence ? null : line.match(FENCE_START);
     if (fence) {
       parts.push(line);
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.trim().slice(m[1].length).trim()) fence = null;
+      if (closesFence(line, fence)) fence = null;
     } else if (m) {
       flush();
       fence = m[1];
@@ -941,7 +1059,10 @@ VP.fixAiMarkdown = function fixAiMarkdown(text, opts) {
   if (fm) { front = fm[0]; s = s.slice(front.length); }
 
   s = VP.outsideCode(s, (t) => {
-    t = t.replace(/[​‌‍⁠﻿]/g, '').replace(/[  ]/g, ' ');
+    t = t.replace(/[\u200b\u2060\ufeff]/g, '').replace(/[\u00a0\u202f]/g, ' ');
+    // A joiner between two emoji makes one of them (a family, a flag); anywhere else it is noise.
+    t = t.replace(/[\u200c\u200d]/g, (ch, i, all) => (ch === '\u200d' && /(?:\p{Extended_Pictographic}|\ufe0f|[\u{1f3fb}-\u{1f3ff}])$/u.test(all.slice(Math.max(0, i - 2), i))
+      && /^(?:\p{Extended_Pictographic}|[\u2640\u2642])/u.test(all.slice(i + 1, i + 3)) ? ch : ''));
     // ChatGPT citation markers, then private-use characters around them; DeepSeek [citation:N].
     t = t.replace(/[a-z_]*[^]*/g, '').replace(/[-]/g, '');
     t = t.replace(/【\d+(?::\d+)?†[^】\n]*】/g, '').replace(/\[citation:\s*\d+(?:\s*,\s*\d+)*\]/gi, '');
@@ -950,9 +1071,10 @@ VP.fixAiMarkdown = function fixAiMarkdown(text, opts) {
     if (!fromHtml) {
       // \[ and \] on lines of their own (often indented under a list item).
       t = t.replace(/^([ \t>]*)\\\[[ \t]*$/gm, '$1$$$$').replace(/^([ \t>]*)\\\][ \t]*$/gm, '$1$$$$');
-      t = t.replace(/\\\[([^\n]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `$$${inner.trim()}$$` : m));
-      t = t.replace(/\\\[([\s\S]*?)\\\]/g, (m, inner) => (looksTex(inner) ? `\n$$\n${inner.trim()}\n$$\n` : m));
-      t = t.replace(/\\\(([^\n]*?)\\\)/g, (m, inner) => (inner.trim() ? `$${inner.trim()}$` : m));
+      // Not the \\[4pt] of a row break.
+      t = t.replace(/\\\\|\\\[((?:\\[^\]\n]|[^\\\n])*?)\\\]/g, (m, inner) => (inner != null && looksTex(inner) ? `$$${inner.trim()}$$` : m));
+      t = t.replace(/\\\\|\\\[((?:\\[^\]]|[^\\])*?)\\\]/g, (m, inner) => (inner != null && looksTex(inner) ? `\n$$\n${inner.trim()}\n$$\n` : m));
+      t = t.replace(/\\\\|\\\(((?:\\[^)\n]|[^\\\n])*?)\\\)/g, (m, inner) => (inner && inner.trim() ? `$${inner.trim()}$` : m));
     }
     // $$x$$ alone on a line → a block, keeping the line's indent.
     t = t.replace(/^([ \t>]*)\$\$([^\n$]+)\$\$[ \t]*$/gm, (_, ind, inner) => `${ind}$$\n${ind}${inner.trim()}\n${ind}$$`);
@@ -1320,10 +1442,10 @@ VP.findImageEmbeds = function findImageEmbeds(line) {
   const out = [];
   const text = String(line || '');
   for (const m of text.matchAll(/!\[\[([^\]|#^]+)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]/g)) {
-    const link = m[1].trim();
+    const link = m[1].trim().replace(/\\$/, ''); // in a table the pipe is escaped: ![[a.png\|300]]
     if (VP.isImagePath(link)) out.push({ from: m.index, to: m.index + m[0].length, link, external: false });
   }
-  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) {
+  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) {
     let link = (m[1] || m[2]).trim();
     const external = /^https?:\/\//i.test(link);
     if (!external) { try { link = decodeURIComponent(link); } catch (e) { /* keep as written */ } }
@@ -1412,6 +1534,7 @@ const MO_TEX = {
   '…': '\\ldots', '⋯': '\\cdots', '⋮': '\\vdots', '⋱': '\\ddots', '′': "'", '″': "''", '∠': '\\angle',
   '⊥': '\\perp', '∥': '\\parallel', '°': '^\\circ', '⟨': '\\langle', '⟩': '\\rangle', '∧': '\\land',
   '∨': '\\lor', '¬': '\\neg', '⊕': '\\oplus', '⊗': '\\otimes', '∘': '\\circ', '{': '\\{', '}': '\\}',
+  '%': '\\%', '#': '\\#', '&': '\\&', $: '\\$', _: '\\_', '≔': ':=',
   '‖': '\\|', '⌊': '\\lfloor', '⌋': '\\rfloor', '⌈': '\\lceil', '⌉': '\\rceil', '∗': '*', '∣': '\\mid',
   '⁡': '', '⁢': '', '⁣': '', '⁤': '',
 };
@@ -1440,9 +1563,44 @@ function joinTex(parts) {
 }
 const group = (s) => (s.length === 1 || /^\\[A-Za-z]+$/.test(s) ? s : `{${s}}`);
 
-function tokenTex(text) {
-  return Array.from(text).map((ch) => (GREEK[ch] ? `\\${GREEK[ch]}` : (ch in MO_TEX ? MO_TEX[ch] : ch))).reduce((a, c) => joinTex([a, c]), '');
+// Blocks of styled letters (𝐀 𝒜 𝔸 …), first code point → command; italic ones are plain math letters.
+const LETTER_BLOCKS = [
+  [0x1d400, 'mathbf'], [0x1d434, ''], [0x1d468, 'mathbf'], [0x1d49c, 'mathcal'], [0x1d504, 'mathfrak'], [0x1d538, 'mathbb'],
+  [0x1d56c, 'mathfrak'], [0x1d5a0, 'mathsf'], [0x1d670, 'mathtt'], [0x1d6a4, ''], [0x1d7ce, 'mathbf'], [0x1d7d8, 'mathbb'], [0x1d7e2, 'mathsf'], [0x1d7f6, 'mathtt'],
+];
+
+function charTex(ch) {
+  if (GREEK[ch]) return `\\${GREEK[ch]}`;
+  if (ch in MO_TEX) return MO_TEX[ch];
+  const code = ch.codePointAt(0);
+  const plain = ch.normalize('NFKC');
+  let font = '';
+  if (code >= 0x1d400 && code <= 0x1d7ff) font = LETTER_BLOCKS.filter(([from]) => from <= code).pop()[1];
+  else if (/[ℂℍℕℙℚℝℤ]/.test(ch)) font = 'mathbb';
+  else if (/[ℬℰℱℋℐℒℳℛ]/.test(ch)) font = 'mathcal';
+  else if (ch !== 'ℎ') return ch;
+  if (GREEK[plain]) return `\\${GREEK[plain]}`;
+  return font ? `\\${font}{${plain}}` : plain;
 }
+
+function tokenTex(text) {
+  return Array.from(text).map(charTex).reduce((a, c) => joinTex([a, c]), '');
+}
+
+/** base^sup; a prime is written behind the base (f'), a degree sign is its own superscript. */
+function supTex(base, sup) {
+  return /^'+$/.test(sup) ? base + sup : `${base}^${group(sup.replace(/^\^/, ''))}`;
+}
+
+const FENCED = { '(': [')', 'pmatrix'], '[': [']', 'bmatrix'], '|': ['|', 'vmatrix'], '‖': ['‖', 'Vmatrix'], '{': ['}', 'Bmatrix'] };
+const moText = (el) => (el && el.localName === 'mo' ? el.textContent.trim() : null);
+/** The mtable in `el`, looking through elements that only wrap it. */
+function tableIn(el) {
+  let t = el;
+  while (t && /^(?:mrow|mstyle|mpadded)$/.test(t.localName) && t.children.length === 1) t = t.children[0];
+  return t && t.localName === 'mtable' ? t : null;
+}
+const rowsTex = (table) => Array.from(table.children).map((row) => VPClip.mathmlToTex(row)).join(' \\\\ ');
 
 /** A small MathML → LaTeX converter for pages that keep MathML but no TeX (MathJax 3, Zhihu). */
 VPClip.mathmlToTex = function mathmlToTex(node) {
@@ -1456,14 +1614,19 @@ VPClip.mathmlToTex = function mathmlToTex(node) {
   const text = (node.textContent || '').trim();
   switch (name) {
     case 'math': case 'mrow': case 'mstyle': case 'mpadded': case 'menclose': case 'mtd':
-      if (name === 'mrow' && kids.length >= 2) {
-        const first = kids[0];
-        const last = kids[kids.length - 1];
-        const table = kids.find((k) => k.localName === 'mtable');
-        if (table && first.localName === 'mo') {
-          const env = { '(': 'pmatrix', '[': 'bmatrix', '|': 'vmatrix', '‖': 'Vmatrix', '{': last.localName === 'mo' && last.textContent.trim() === '}' ? 'Bmatrix' : 'cases' }[first.textContent.trim()];
-          if (env) return `\\begin{${env}}${conv(table)}\\end{${env}}`;
+      if (kids.some(tableIn)) {
+        // A table between brackets is a matrix; behind a lone { it lists cases.
+        const parts = [];
+        for (let i = 0; i < kids.length; i++) {
+          const pair = FENCED[moText(kids[i])];
+          const table = pair && tableIn(kids[i + 1]);
+          const closed = table && moText(kids[i + 2]) === pair[0];
+          const env = closed ? pair[1] : table && moText(kids[i]) === '{' ? 'cases' : null;
+          if (!env) { parts.push(conv(kids[i])); continue; }
+          parts.push(`\\begin{${env}}${rowsTex(table)}\\end{${env}}`);
+          i += closed || moText(kids[i + 2]) === '' ? 2 : 1;
         }
+        return joinTex(parts);
       }
       return all();
     case 'semantics': {
@@ -1473,19 +1636,19 @@ VPClip.mathmlToTex = function mathmlToTex(node) {
     case 'annotation': case 'annotation-xml': case 'mphantom': case 'none': case 'mprescripts': return '';
     case 'mi': {
       const variant = VARIANT[node.getAttribute('mathvariant')];
-      if (text.length > 1 && !GREEK[text]) return FUNCS.has(text) ? `\\${text}` : `\\mathrm{${text}}`;
+      if (Array.from(text).length > 1) return FUNCS.has(text) ? `\\${text}` : `\\mathrm{${text}}`;
       const t = tokenTex(text);
-      if (variant) return `\\${variant}{${t}}`;
+      if (variant && !t.startsWith('\\math')) return `\\${variant}{${t}}`;
       return node.getAttribute('mathvariant') === 'normal' && /^[A-Za-z]$/.test(text) ? `\\mathrm{${text}}` : t;
     }
-    case 'mn': return text;
+    case 'mn': return tokenTex(text);
     case 'mo': return FUNCS.has(text) ? `\\${text}` : tokenTex(text);
-    case 'mtext': return text ? `\\text{${text}}` : '';
+    case 'mtext': return text ? `\\text{${text.replace(/[%#&$_{}]/g, '\\$&')}}` : '';
     case 'ms': return `\\text{"${text}"}`;
     case 'mspace': return '\\ ';
-    case 'msup': return `${group(conv(kids[0]))}^${group(conv(kids[1]))}`;
+    case 'msup': return supTex(group(conv(kids[0])), conv(kids[1]));
     case 'msub': return `${group(conv(kids[0]))}_${group(conv(kids[1]))}`;
-    case 'msubsup': return `${group(conv(kids[0]))}_${group(conv(kids[1]))}^${group(conv(kids[2]))}`;
+    case 'msubsup': return supTex(`${group(conv(kids[0]))}_${group(conv(kids[1]))}`, conv(kids[2]));
     case 'mfrac': return node.getAttribute('linethickness') === '0' || node.getAttribute('linethickness') === '0px'
       ? `\\binom{${conv(kids[0])}}{${conv(kids[1])}}` : `\\frac{${conv(kids[0])}}{${conv(kids[1])}}`;
     case 'msqrt': return `\\sqrt{${all()}}`;
@@ -1493,7 +1656,7 @@ VPClip.mathmlToTex = function mathmlToTex(node) {
     case 'mover': {
       const base = conv(kids[0]);
       const over = (kids[1] && kids[1].textContent || '').trim();
-      const accent = { '^': 'hat', 'ˆ': 'hat', '¯': 'bar', '‾': 'overline', '_': 'overline', '→': 'vec', '⃗': 'vec', '˙': 'dot', '¨': 'ddot', '~': 'tilde', '˜': 'tilde', '⏞': 'overbrace', '⌢': 'overarc' }[over];
+      const accent = { '^': 'hat', 'ˆ': 'hat', '¯': 'bar', '‾': 'overline', '_': 'overline', '→': 'vec', '⃗': 'vec', '˙': 'dot', '¨': 'ddot', '~': 'tilde', '˜': 'tilde', '⏞': 'overbrace', '⌢': 'overparen' }[over];
       if (accent) return `\\${accent}{${base}}`;
       if (BIG_OPS.test(base)) return `${base}^${group(conv(kids[1]))}`;
       return `\\overset{${conv(kids[1])}}{${base}}`;
@@ -1513,7 +1676,11 @@ VPClip.mathmlToTex = function mathmlToTex(node) {
       const sep = node.getAttribute('separators') ?? ',';
       return `\\left${tokenTex(open) || '.'}${kids.map(conv).join(sep.trim()[0] || '')}\\right${tokenTex(close) || '.'}`;
     }
-    case 'mtable': return kids.map(conv).join(' \\\\ ');
+    case 'mtable': {
+      const columns = Math.max(0, ...kids.map((row) => row.children.length));
+      const env = columns < 2 ? 'gathered' : columns === 2 ? 'aligned' : 'matrix';
+      return `\\begin{${env}}${rowsTex(node)}\\end{${env}}`;
+    }
     case 'mtr': case 'mlabeledtr': return kids.map(conv).join(' & ');
     default: return all();
   }
@@ -1526,6 +1693,8 @@ function annotationTex(el) {
 }
 
 const ATTRS = ['data-math', 'data-latex', 'data-tex', 'data-formula', 'data-custom-copy-text', 'data-copy-text'];
+
+const TEX_SOURCE = /\\[A-Za-z([]|[A-Za-z0-9)}]\^|_\{|^\$[\s\S]*\$$|^[A-Za-z]_[A-Za-z0-9]$/;
 
 /**
  * Replace every formula in doc with a placeholder token (see VP.mathToken) and
@@ -1549,12 +1718,14 @@ VPClip.extractMath = function extractMath(doc) {
   const all = (sel) => Array.from(doc.querySelectorAll(sel));
 
   // KaTeX (ChatGPT, DeepSeek, Claude, Qwen…): display wrappers first.
-  for (const el of all('.katex-display')) { const t = annotationTex(el); if (t != null) put(el, t, true); }
-  for (const el of all('.katex')) {
-    if (!live(el)) continue;
+  const sourceOf = (el) => {
     const t = annotationTex(el);
-    if (t != null) put(el, t, false);
-    else { const m = el.querySelector('math'); if (m) put(el, VPClip.mathmlToTex(m), false); }
+    const m = t == null && el.querySelector('math');
+    return m ? VPClip.mathmlToTex(m) : t;
+  };
+  for (const el of all('.katex-display')) put(el, sourceOf(el), true);
+  for (const el of all('.katex')) {
+    if (live(el)) put(el, sourceOf(el), false);
   }
   // MathJax 3: the assistive MathML holds the formula.
   for (const el of all('mjx-container')) {
@@ -1573,7 +1744,8 @@ VPClip.extractMath = function extractMath(doc) {
   for (const el of all(ATTRS.map((a) => `[${a}]`).join(','))) {
     const name = ATTRS.find((a) => el.hasAttribute(a));
     const value = el.getAttribute(name);
-    if (/copy-text/.test(name) && !/[\\^_$]/.test(value)) continue;
+    // Copy attributes also hold code (my_var = 3): only what reads as TeX is a formula.
+    if (/copy-text/.test(name) && (!TEX_SOURCE.test(value.trim()) || el.localName === 'button' || el.closest('pre, code') || el.querySelector('pre, code'))) continue;
     const cls = el.getAttribute('class') || '';
     const { tex, display } = VP.unwrapTex(value, /block|display/i.test(cls) || el.localName === 'div');
     put(el, tex, display);
@@ -1586,7 +1758,10 @@ VPClip.extractMath = function extractMath(doc) {
 
 /** Drop what copying a chat answer drags along: buttons, icons, code-block banners. */
 VPClip.cleanDoc = function cleanDoc(doc) {
-  const isBanner = (el) => el && !el.querySelector('pre, code, table')
+  const CONTENT = 'pre, code, table, h1, h2, h3, h4, h5, h6, ul, ol, blockquote';
+  const isBanner = (el) => el && !el.matches(`${CONTENT}, p`) && !el.querySelector(CONTENT)
+    // highlighted code without a <code> consists of spans right inside the <pre>
+    && !(el.localName === 'span' && el.parentElement.localName === 'pre' && !el.parentElement.querySelector('code'))
     && (el.querySelector('button') || /banner|header|toolbar|lang|copy/i.test(el.getAttribute('class') || ''))
     && (el.textContent || '').trim().length < 60;
   for (const pre of Array.from(doc.querySelectorAll('pre'))) {
@@ -1618,7 +1793,8 @@ VPClip.htmlToAiMarkdown = function htmlToAiMarkdown(html, toMarkdown) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const maths = VPClip.extractMath(doc);
   VPClip.cleanDoc(doc);
-  const markdown = VP.restoreMath(toMarkdown(doc.body), maths);
+  // A formula in a table cell must not bring | or a $$ block into the row.
+  const markdown = VP.outsideCode(VP.restoreMath(toMarkdown(doc.body), maths), (part) => VP.fixTablePipes(VP.inlineTableMath(part)));
   return { markdown: VP.fixAiMarkdown(markdown, { fromHtml: true }).trim(), mathCount: maths.length };
 };
 
@@ -1649,27 +1825,70 @@ async function writeClipboardText(text) {
 const SENDABLE = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif' };
 
-/** Scale an image so its longer side is at most maxSide, and re-encode formats the APIs refuse (BMP, AVIF) as PNG. */
-async function prepareImage(blob, maxSide) {
-  let mime = blob.type || 'image/png';
-  const sendable = SENDABLE.includes(mime);
-  if (maxSide > 0 || !sendable) {
-    const bitmap = await createImageBitmap(blob);
-    const longest = Math.max(bitmap.width, bitmap.height);
-    const scale = maxSide > 0 && longest > maxSide ? maxSide / longest : 1;
-    if (scale < 1 || !sendable) {
-      const canvas = activeDocument.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const ctx = canvas.getContext('2d');
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      mime = 'image/png';
-    }
-    bitmap.close();
+// A PNG above the first size is sent as JPEG when that is clearly smaller; nothing above the second
+// is sent (in base64 it is a third larger, and some servers stop at 5 MB).
+const HEAVY_IMAGE = 1.5e6;
+const MAX_IMAGE = 3.6e6;
+
+/** Draw an image at `scale` and encode it; JPEG has no transparency, so it gets a white ground. */
+async function encodeImage(bitmap, scale, mime) {
+  const canvas = activeDocument.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (mime === 'image/jpeg') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
-  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime };
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((resolve) => { canvas.toBlob(resolve, mime, 0.92); });
+  if (!blob) throw new Error('The image could not be converted.');
+  return blob;
+}
+
+/**
+ * Make an image fit to send: its longer side at most maxSide (0: any), formats the APIs refuse
+ * (BMP, AVIF) as PNG, and heavy files as JPEG, scaled down further only when that is not enough.
+ */
+async function prepareImage(blob, maxSide) {
+  const sendable = SENDABLE.includes(blob.type || 'image/png');
+  if (maxSide > 0 || !sendable || blob.size > HEAVY_IMAGE) {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const longest = Math.max(bitmap.width, bitmap.height);
+      let scale = maxSide > 0 && longest > maxSide ? maxSide / longest : 1;
+      if (scale < 1 || !sendable) blob = await encodeImage(bitmap, scale, 'image/png');
+      if (blob.size > HEAVY_IMAGE) {
+        const jpeg = await encodeImage(bitmap, scale, 'image/jpeg');
+        if (jpeg.size < blob.size * 0.7) blob = jpeg;
+      }
+      while (blob.size > MAX_IMAGE) {
+        scale *= 0.8;
+        blob = await encodeImage(bitmap, scale, 'image/jpeg');
+      }
+    } finally {
+      bitmap.close();
+    }
+  }
+  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime: blob.type || 'image/png' };
+}
+
+/** A small picture of a number, to see whether a model reads images. */
+async function testImage(number) {
+  const canvas = activeDocument.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 240;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#000000';
+  ctx.font = 'bold 130px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(number), canvas.width / 2, canvas.height / 2);
+  const blob = await new Promise((resolve) => { canvas.toBlob(resolve, 'image/png'); });
+  return { base64: arrayBufferToBase64(await blob.arrayBuffer()), mime: 'image/png' };
 }
 
 /** The first image on the clipboard as a Blob; null when there is none. */
@@ -1721,14 +1940,7 @@ async function readClipboardText() {
 /** Whether the cursor sits inside a fenced code block, where pasted text must stay as it is. */
 function cursorInCode(editor) {
   const line = editor.getCursor('from').line;
-  let fence = null;
-  for (let i = 0; i < line; i++) {
-    const m = editor.getLine(i).match(/^\s*(`{3,}|~{3,})/);
-    if (!m) continue;
-    if (!fence) fence = m[1];
-    else if (m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
-  }
-  return !!fence;
+  return VP.insideFence(Array.from({ length: line }, (_, i) => editor.getLine(i)));
 }
 
 const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
@@ -1745,7 +1957,8 @@ function embedAtCursor(editor) {
 
 class VisionPastePlugin extends Plugin {
   async onload() {
-    this.plainTargets = new Set();
+    this.accepted = new Map(); // what a model took after rejecting something: see askOne
+    this.waiting = new Set(); // placeholders of this session that still get an answer
     this.backupFirstUntil = 0;
     await this.loadSettings();
 
@@ -1792,39 +2005,42 @@ class VisionPastePlugin extends Plugin {
       });
     }
 
+    this.addCommand({
+      id: 'retry-placeholder',
+      name: 'Retry leftover placeholder at cursor',
+      editorCheckCallback: (checking, editor, ctx) => {
+        if (!this.leftoverAtCursor(editor)) return false;
+        if (!checking) this.retryLeftover(editor, ctx);
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: 'clean-placeholders',
+      name: 'Remove leftover placeholders from all notes',
+      callback: () => this.cleanLeftovers(),
+    });
+
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, info) => {
-      if (embedAtCursor(editor)) {
-        menu.addItem((item) => item
-          .setTitle('Transcribe this image (detect type)')
-          .setIcon('scan-text')
-          .setSection('clipboard')
-          .onClick(() => this.runImage(editor, info, 'auto', true)));
-      }
-      menu.addItem((item) => item
-        .setTitle('Paste image (detect type)')
-        .setIcon('scan-text')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'auto', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste image as Markdown')
-        .setIcon('scan-text')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'markdown', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste image as pseudocode (Pseudocode Suite)')
-        .setIcon('square-code')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'pseudocode', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste image as figure (Figure Suite)')
-        .setIcon('shapes')
-        .setSection('clipboard')
-        .onClick(() => this.runImage(editor, info, 'figure', false)));
-      menu.addItem((item) => item
-        .setTitle('Paste AI chat text')
-        .setIcon('clipboard-check')
-        .setSection('clipboard')
-        .onClick(() => this.pasteAiText(editor)));
+      const add = (to, title, icon, run) => to.addItem((item) => item.setTitle(title).setIcon(icon).setSection('clipboard').onClick(run));
+      // What the cursor is on comes first; the rest is one item with a submenu.
+      if (this.leftoverAtCursor(editor)) add(menu, 'Retry this transcription', 'rotate-cw', () => this.retryLeftover(editor, info));
+      else if (embedAtCursor(editor)) add(menu, 'Transcribe this image (detect type)', 'scan-text', () => this.runImage(editor, info, 'auto', true));
+      const paste = (to) => {
+        add(to, 'Paste image (detect type)', 'scan-text', () => this.runImage(editor, info, 'auto', false));
+        add(to, 'Paste image as Markdown', 'scan-text', () => this.runImage(editor, info, 'markdown', false));
+        add(to, 'Paste image as pseudocode (Pseudocode Suite)', 'square-code', () => this.runImage(editor, info, 'pseudocode', false));
+        add(to, 'Paste image as figure (Figure Suite)', 'shapes', () => this.runImage(editor, info, 'figure', false));
+        add(to, 'Paste AI chat text', 'clipboard-check', () => this.pasteAiText(editor));
+      };
+      let submenu = null;
+      menu.addItem((item) => {
+        item.setTitle('Vision Paste').setIcon('scan-text').setSection('clipboard');
+        // Not in Obsidian's published API: without it the item pastes with "detect type".
+        if (typeof item.setSubmenu === 'function') submenu = item.setSubmenu();
+        else item.setTitle('Paste image (detect type)').onClick(() => this.runImage(editor, info, 'auto', false));
+      });
+      if (submenu) paste(submenu);
     }));
 
     this.addCommand({
@@ -2004,23 +2220,8 @@ class VisionPastePlugin extends Plugin {
    */
   async askModel(image, prompt, opts) {
     const s = this.settings;
-    const send = (request, seconds) => new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), seconds * 1000);
-      requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false }).then((res) => {
-        let json = null;
-        try { json = res.json; } catch (e) { json = null; }
-        resolve({ status: res.status, json, text: res.text });
-      }, reject).finally(() => window.clearTimeout(timer));
-    });
     const wait = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
-    // A model that rejected the thinking switch once is not offered it again.
-    const ask = async (model, once) => {
-      const target = [s.format, s.baseUrl, model].join('\n');
-      const answer = await VP.ask(send, wait, Object.assign({}, s, { model }), image, prompt,
-        Object.assign({ plain: this.plainTargets.has(target), once }, opts));
-      if (answer.plain) this.plainTargets.add(target);
-      return answer;
-    };
+    const ask = (model, once) => this.askOne(model, image, prompt, { ...opts, once });
     const main = String(s.model).trim();
     const backup = String(s.backupModel || '').trim();
     if (!backup || backup === main) return ask(main, false);
@@ -2031,6 +2232,91 @@ class VisionPastePlugin extends Plugin {
     // A failed comparison says nothing about quick requests.
     if (answer.model !== order[0] && !(opts && opts.think)) this.backupFirstUntil = answer.model === backup ? Date.now() + 5 * 60000 : 0;
     return answer;
+  }
+
+  /** Ask one model, main or backup. */
+  async askOne(model, image, prompt, opts) {
+    const s = Object.assign({}, this.settings, { model });
+    const send = (request, seconds) => new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), seconds * 1000);
+      requestUrl({ url: request.url, method: 'POST', headers: request.headers, body: request.body, throw: false }).then((res) => {
+        let json = null;
+        try { json = res.json; } catch (e) { json = null; }
+        resolve({ status: res.status, json, text: res.text });
+      }).catch(reject).finally(() => window.clearTimeout(timer));
+    });
+    const wait = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
+    // A switch the model rejected once is not offered again.
+    const target = [s.format, s.baseUrl, model, opts.think, !!opts.brief].join('\n');
+    const answer = await VP.ask(send, wait, s, image, prompt, { ...opts, ...this.accepted.get(target) });
+    this.accepted.set(target, { how: answer.how, brief: answer.brief });
+    return answer;
+  }
+
+  /** Send a small test picture to the model and the backup model: [{ model, ok, text }]. */
+  async testConnection() {
+    const s = this.settings;
+    const models = [...new Set([s.model, s.backupModel].map((m) => String(m || '').trim()).filter(Boolean))];
+    if (!VP.trimSlash(s.baseUrl)) throw new Error('Enter the base URL first.');
+    if (!models.length) throw new Error('Enter a model first.');
+    const number = 1000 + Math.floor(Math.random() * 9000);
+    const image = await testImage(number);
+    return Promise.all(models.map(async (model) => {
+      const started = Date.now();
+      try {
+        const answer = await this.askOne(model, image, 'Which number is in the image? Answer with its digits only.', { think: false, once: true, seconds: 60 });
+        const text = VP.testVerdict(answer.text, number, ((Date.now() - started) / 1000).toFixed(1));
+        return { model, ok: text.startsWith('works'), text };
+      } catch (err) {
+        return { model, ok: false, text: err.message || String(err) };
+      }
+    }));
+  }
+
+  /** The leftover placeholder on the cursor's line, or null. */
+  leftoverAtCursor(editor) {
+    const { line } = editor.getCursor();
+    if (!editor.getLine(line).includes(PLACEHOLDER_PREFIX)) return null;
+    return VP.leftovers(editor.getValue(), this.waiting).find((l) => editor.offsetToPos(l.to).line === line) || null;
+  }
+
+  /** Read again the image a leftover placeholder was waiting for: the one above it, or the clipboard's. */
+  async retryLeftover(editor, ctx) {
+    const left = this.leftoverAtCursor(editor);
+    if (!left) return;
+    if (left.embed < 0 && !(await readClipboardImage().catch(() => null))) {
+      new Notice('This placeholder stood for an image from the clipboard. Copy the image again, then retry.', 6000);
+      return;
+    }
+    const now = this.leftoverAtCursor(editor);
+    if (!now) return;
+    editor.replaceRange('', editor.offsetToPos(now.from), editor.offsetToPos(now.to));
+    editor.setCursor(editor.offsetToPos(now.embed < 0 ? now.from : now.embed));
+    await this.runImage(editor, ctx, 'auto', now.embed >= 0);
+  }
+
+  /** Take the leftover placeholders out of every note. */
+  async cleanLeftovers() {
+    let count = 0;
+    let notes = 0;
+    let failed = 0;
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      try {
+        if (!(await this.app.vault.cachedRead(file)).includes(PLACEHOLDER_PREFIX)) continue;
+        let here = 0;
+        await this.app.vault.process(file, (value) => {
+          here = VP.leftovers(value, this.waiting).length;
+          return here ? VP.removeLeftovers(value, this.waiting) : value;
+        });
+        count += here;
+        if (here) notes += 1;
+      } catch (err) {
+        failed += 1;
+        console.error('[vision-paste]', err);
+      }
+    }
+    new Notice((count ? `Removed ${count} leftover placeholder${count > 1 ? 's' : ''} from ${notes} note${notes > 1 ? 's' : ''}.` : 'No leftover placeholders found.')
+      + (failed ? ` ${failed} note(s) could not be read or changed.` : ''), 5000);
   }
 
   /** Ask which kind of image this is. */
@@ -2154,6 +2440,16 @@ class VisionPastePlugin extends Plugin {
     return (await Promise.race([check, skip])) || source;
   }
 
+  /** Whether `editor` still shows `file` (a tab is reused for the next note, or closed). */
+  stillOpen(editor, ctx, file) {
+    if (!file) return true; // nothing else to fall back to
+    if (ctx.file !== file) return false;
+    if (!ctx.containerEl || ctx.containerEl.isConnected) return true;
+    let open = false;
+    this.app.workspace.iterateAllLeaves((leaf) => { if (leaf.view === ctx) open = true; });
+    return open;
+  }
+
   /**
    * Turn an image into note content.
    * mode: 'auto' (ask the model what it shows), 'markdown', 'pseudocode' or 'figure'.
@@ -2175,7 +2471,8 @@ class VisionPastePlugin extends Plugin {
       if (!api) return;
     }
 
-    const sourcePath = ctx && ctx.file ? ctx.file.path : '';
+    const file = (ctx && ctx.file) || null;
+    const sourcePath = file ? file.path : '';
     let image;
     let blob = null;
     let at = null;
@@ -2200,57 +2497,62 @@ class VisionPastePlugin extends Plugin {
       return;
     }
 
+    // Loading the image took a moment: the note may have changed, or another one may be open by now.
+    if (!this.stillOpen(editor, ctx, file)) {
+      new Notice('Vision Paste: the note was closed before the image was ready.');
+      return;
+    }
+    if (at) {
+      const has = (n) => n >= 0 && n < editor.lineCount() && editor.getLine(n).includes(at.text);
+      for (let d = 0; !has(at.line) && d < editor.lineCount(); d++) {
+        const near = [at.line - d, at.line + d].find(has);
+        if (near != null) at.line = near;
+      }
+      if (!has(at.line)) {
+        new Notice('Vision Paste: the image is no longer in the note.');
+        return;
+      }
+    }
+
     // Mark where the result goes: at the cursor, or on its own paragraph below the embed.
     const replaceEmbed = !!at && s.embedAction === 'replace';
     const tag = `${PLACEHOLDER_PREFIX} (${Date.now().toString(36)})`;
-    const sep = at ? '\n\n' : '';
+    this.waiting.add(tag);
     if (at) {
       const end = { line: at.line, ch: editor.getLine(at.line).length };
-      editor.replaceRange(sep + tag, end, end);
+      editor.replaceRange(`\n\n${tag}`, end, end);
     } else {
       editor.replaceSelection(tag);
     }
-    // Locate the placeholder (and the embed before it) now, since the user may have edited meanwhile.
-    const locate = () => {
-      const value = editor.getValue();
-      const offset = value.indexOf(tag);
-      if (offset < 0) return null;
-      let start = offset;
-      if (sep && value.slice(offset - sep.length, offset) === sep) start = offset - sep.length;
-      // The embed is on the line the placeholder was appended to.
-      const embedStart = at ? value.lastIndexOf(at.text, start) : -1;
-      const embed = embedStart >= 0 && !value.slice(embedStart + at.text.length, start).includes('\n') ? embedStart : -1;
-      return { value, offset, start, end: offset + tag.length, embed };
-    };
-    const removeTag = () => {
-      const loc = locate();
-      if (loc) editor.replaceRange('', editor.offsetToPos(loc.start), editor.offsetToPos(loc.end));
-      return loc;
-    };
-    const putText = (text) => {
-      const loc = locate();
-      if (!loc) return false;
-      const { value } = loc;
-      if (replaceEmbed && loc.embed >= 0) {
-        // Drop the placeholder and put the text where the embed was: inline for one line, as a block otherwise.
-        const embedEnd = loc.embed + at.text.length;
-        const before = value.slice(0, loc.embed);
-        const after = value.slice(embedEnd, loc.start) + value.slice(loc.end);
-        const fitted = text.includes('\n') ? VP.fitAsBlock(text, before, after) : text;
-        editor.replaceRange(fitted + value.slice(embedEnd, loc.start), editor.offsetToPos(loc.embed), editor.offsetToPos(loc.end));
-      } else {
-        const before = value.slice(0, loc.offset);
-        const after = value.slice(loc.end);
-        const fitted = at ? VP.fitAsBlock(text, before, after) : VP.fitIntoLine(text, before, after);
-        editor.replaceRange(fitted, editor.offsetToPos(loc.offset), editor.offsetToPos(loc.end));
+    // Put text in place of the placeholder, or remove it (null). The user may have edited the note
+    // meanwhile, or gone on to another one: then the file is changed instead. Null when it is gone.
+    const settle = async (text) => {
+      const edit = (value) => VP.placeholderEdit(value, tag, { at, replaceEmbed }, text);
+      if (this.stillOpen(editor, ctx, file)) {
+        const e = edit(editor.getValue());
+        if (e) editor.replaceRange(e.insert, editor.offsetToPos(e.from), editor.offsetToPos(e.to));
+        return e;
       }
-      return true;
+      let e = null;
+      try {
+        await this.app.vault.process(file, (value) => {
+          e = edit(value);
+          return e ? value.slice(0, e.from) + e.insert + value.slice(e.to) : value;
+        });
+      } catch (err) {
+        console.error('[vision-paste]', err); // the note was deleted
+        return null;
+      }
+      return e && { ...e, elsewhere: true };
     };
+    const inNote = (e) => (e.elsewhere ? ` (in ${file.basename})` : '');
 
     // Keep a pasted picture as an image: saved like a normal paste, embedded at the placeholder.
     const putPicture = async () => {
       const link = await this.saveImage(blob, sourcePath);
-      if (!putText(link)) await writeClipboardText(link);
+      if (await settle(link)) return;
+      await writeClipboardText(link);
+      new Notice('The placeholder was removed, so the link to the saved image was copied to the clipboard.');
     };
 
     const started = Date.now();
@@ -2265,7 +2567,7 @@ class VisionPastePlugin extends Plugin {
 
       if (kind === 'picture') {
         if (at) {
-          removeTag();
+          await settle(null);
           new Notice('This is a drawing or photo that text cannot replace; the image stays as it is.', 5000);
         } else {
           await putPicture();
@@ -2302,8 +2604,10 @@ class VisionPastePlugin extends Plugin {
           return;
         }
         // Hand the spot over to Figure Suite: its Insert replaces the selection.
-        const loc = removeTag();
-        if (loc) {
+        const loc = await settle(null);
+        if (loc && loc.elsewhere) {
+          new Notice(`You moved on from ${file.basename}: Insert puts the figure into the note that is open now.`, 8000);
+        } else if (loc) {
           if (replaceEmbed && loc.embed >= 0) {
             editor.setSelection(editor.offsetToPos(loc.embed), editor.offsetToPos(loc.embed + at.text.length));
           } else {
@@ -2324,22 +2628,25 @@ class VisionPastePlugin extends Plugin {
       const markdown = pseudo ? VP.normalizePseudocode(answer.text) : VP.normalizeMarkdown(answer.text);
       if (!markdown) throw new Error(pseudo ? 'The model did not return pseudocode.' : 'The model returned no text.');
       if (answer.truncated) new Notice('The answer stopped at the model\'s length limit, so the end is missing. Try a smaller part of the image.', 10000);
-      if (!putText(markdown)) {
+      const placed = await settle(markdown);
+      if (!placed) {
         await writeClipboardText(markdown);
         new Notice('The placeholder was removed, so the result was copied to the clipboard.');
         return;
       }
       const what = mode === 'auto' ? `Read as ${KIND_LABEL[kind]}` : (pseudo ? 'Pseudocode inserted' : 'Image transcribed');
       if (pseudo && !this.pluginEnabled('pseudocode-suite')) {
-        new Notice(`${what} in ${secs()} s. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
+        new Notice(`${what} in ${secs()} s${inNote(placed)}. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
       } else {
-        new Notice(`${what} in ${secs()} s.`, mode === 'auto' ? 3000 : 2000);
+        new Notice(`${what} in ${secs()} s${inNote(placed)}.`, mode === 'auto' ? 3000 : 2000);
       }
     } catch (err) {
       if (progress) progress.hide();
-      removeTag();
+      await settle(null);
       new Notice(`Vision Paste: ${err.message || err}`, 8000);
       console.error('[vision-paste]', err);
+    } finally {
+      this.waiting.delete(tag);
     }
   }
 }
@@ -2437,9 +2744,26 @@ class VisionPasteSettingTab extends PluginSettingTab {
         + '12 for text, 20 for figures); whichever answers first is used. Slow answers are then paid for twice.')
       .addText((t) => t.setValue(s.backupModel).onChange(async (v) => { s.backupModel = v; await save(); }));
 
+    const test = new Setting(containerEl)
+      .setName('Test connection')
+      .setDesc('Sends a small picture of a number to the model (and the backup model) and checks that it is read. Costs one short request each.')
+      .addButton((b) => b.setButtonText('Test').onClick(async () => {
+        b.setDisabled(true).setButtonText('Testing…');
+        results.empty();
+        const line = (text, ok) => results.createDiv({ text, cls: ok ? 'vision-paste-ok' : 'vision-paste-failed' });
+        try {
+          for (const r of await this.plugin.testConnection()) line(`${r.model}: ${r.text}`, r.ok);
+        } catch (err) {
+          line(err.message || String(err), false);
+        }
+        b.setDisabled(false).setButtonText('Test');
+      }));
+    const results = test.infoEl.createDiv({ cls: 'vision-paste-test', attr: { 'aria-live': 'polite' } });
+
     new Setting(containerEl)
       .setName('Maximum image size')
-      .setDesc('Longer side in pixels. Larger screenshots are scaled down before sending; 0 sends them as they are.')
+      .setDesc('Longer side in pixels. Larger screenshots are scaled down before sending; 0 keeps their size. '
+        + 'Files above 1.5 MB are sent as JPEG when that is clearly smaller. Images saved in the vault are never changed.')
       .addText((t) => t.setValue(String(s.maxSide)).onChange(async (v) => {
         const n = parseInt(v, 10);
         s.maxSide = Number.isFinite(n) && n >= 0 ? n : VP.DEFAULT_SETTINGS.maxSide;
@@ -2514,6 +2838,11 @@ class VisionPasteSettingTab extends PluginSettingTab {
         await save();
         this.display();
       }));
+    const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });
+    figureArea.rows = 9;
+    figureArea.value = s.figurePrompt;
+    figureArea.addEventListener('change', async () => { s.figurePrompt = figureArea.value; await save(); });
+
     new Setting(containerEl)
       .setName('Let the model think first')
       .setDesc('Can help with dense graphs, but takes much longer, and some models think until they run out of time. '
@@ -2525,11 +2854,6 @@ class VisionPasteSettingTab extends PluginSettingTab {
       .setDesc('After the figure opens in the panel, the drawing is compared with the image once more, with thinking, and corrected in place. '
         + 'This goes on in the background for 10 seconds to 2½ minutes; you can edit or insert the figure meanwhile. It costs a second, longer request. Needs Figure Suite 1.5.0 or later.')
       .addToggle((t) => t.setValue(s.figureCheck).onChange(async (v) => { s.figureCheck = v; await save(); }));
-
-    const figureArea = containerEl.createEl('textarea', { cls: 'vision-paste-prompt' });
-    figureArea.rows = 9;
-    figureArea.value = s.figurePrompt;
-    figureArea.addEventListener('change', async () => { s.figurePrompt = figureArea.value; await save(); });
   }
 }
 

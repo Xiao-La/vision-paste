@@ -32,9 +32,9 @@
 
 1. 打开 **设置 → Vision Paste**，选一个**预设**（或者自己选 API 格式、填 Base URL），再填 **API key** 和一个支持图片输入的**模型**。
 2. 在 **设置 → 快捷键** 里给 **Vision Paste: Paste clipboard image (detect type)** 绑快捷键；想自己选类型的话，给 **…as Markdown**、**…as pseudocode**、**…as figure** 分别绑（插件不自带快捷键）。
-3. 截图到剪贴板（macOS：<kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>），在笔记里按快捷键，或者右键选 **Paste image (detect type)**。
+3. 截图到剪贴板（macOS：<kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>），在笔记里按快捷键，或者右键选 **Vision Paste** → **Paste image (detect type)**。
 
-识别期间光标处会有一个占位符“⏳ Transcribing image…”，你可以继续编辑别处；结果返回后替换占位符。如果期间你删掉了占位符，结果会放到剪贴板里。
+识别期间光标处会有一个占位符“⏳ Transcribing image…”，你可以继续编辑别处；结果返回后替换占位符。如果期间你删掉了占位符，结果会放到剪贴板里。如果没等到结果 Obsidian 就关了，占位符会留在笔记里：把光标放在上面，执行 **Retry leftover placeholder at cursor**（或右键 → **Retry this transcription**）重新识别；或者执行 **Remove leftover placeholders from all notes** 全部清掉。
 
 ## 自动判断类型
 
@@ -59,7 +59,7 @@
 
 > 依赖 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件。
 
-执行 **Vision Paste: Paste clipboard image as pseudocode**（或右键 → **Paste image as pseudocode**）。模型按 LaTeX `algorithmicx` 写法输出算法（去掉行号），插件把它作为独立的代码块插入：
+执行 **Vision Paste: Paste clipboard image as pseudocode**（或右键 → **Vision Paste** → **Paste image as pseudocode**）。模型按 LaTeX `algorithmicx` 写法输出算法（去掉行号），插件把它作为独立的代码块插入：
 
 ````markdown
 ```pseudo
@@ -84,7 +84,7 @@
 
 > 依赖 [Figure Suite](https://community.obsidian.md/plugins/figure-suite) 插件 1.2.0 或更高版本。
 
-复制一张图的截图（带指针的数组、红黑树、带权图、DFA、DP 表、链表、韦恩图……），执行 **Vision Paste: Paste clipboard image as figure (needs Figure Suite)**，或右键 → **Paste image as figure (Figure Suite)**。模型参照 Figure Suite 自带的语法手册，把图写成 Figure Suite 的文本格式，然后打开 Figure Suite 的编辑面板：
+复制一张图的截图（带指针的数组、红黑树、带权图、DFA、DP 表、链表、韦恩图……），执行 **Vision Paste: Paste clipboard image as figure (needs Figure Suite)**，或右键 → **Vision Paste** → **Paste image as figure (Figure Suite)**。模型参照 Figure Suite 自带的语法手册，把图写成 Figure Suite 的文本格式，然后打开 Figure Suite 的编辑面板：
 
 ```
 tree
@@ -116,7 +116,7 @@ tree
 
 而不是 `当 r<Rr<R 时`。标题、列表、表格和代码块都会保留，复制按钮和代码块顶栏（“python 复制”）会去掉。只渲染不保留源码的页面（Kimi、文心一言）没法还原，请改用它们的复制按钮。
 
-用**复制按钮**复制的内容本身就是 Markdown，但常有 Obsidian 渲染不了的写法。**Paste text from an AI chat**（或右键 → **Paste AI chat text**）粘贴时顺便修好；**Fix AI chat formatting in selection or note** 修已经在笔记里的文字；打开 **Fix AI Markdown on every paste** 则普通粘贴也会修。修的内容：
+用**复制按钮**复制的内容本身就是 Markdown，但常有 Obsidian 渲染不了的写法。**Paste text from an AI chat**（或右键 → **Vision Paste** → **Paste AI chat text**）粘贴时顺便修好；**Fix AI chat formatting in selection or note** 修已经在笔记里的文字；打开 **Fix AI Markdown on every paste** 则普通粘贴也会修。修的内容：
 
 - `\(…\)` → `$…$`，`\[…\]` → `$$…$$`，列表项下的缩进保留；单行的 `$$…$$` 拆成独立几行；`$ x $` → `$x$`。
 - 以标点结尾、后面紧跟文字的粗体（`**注意：**后文`，会显示星号）→ `**注意**：后文`。
@@ -137,7 +137,8 @@ tree
 | API key | 按格式放在 `Authorization: Bearer`、`x-api-key` 或 `x-goog-api-key` 里。本地服务不需要可以留空。 |
 | Model | 服务商给的模型名，必须**支持图片输入**。纯文本模型要么报错，要么（经过某些网关时）只拿到图片的文字描述，结果会丢失公式结构。 |
 | Backup model | 可选，和主模型用同一个 Base URL。主模型出错，或迟迟不答（判断类型 6 秒、文字 12 秒、图 20 秒）时，同时问这个模型，谁先答用谁，之后 5 分钟内先问它；这种情况会多花一次调用。 |
-| Maximum image size | 截图长边超过这个像素数就先等比缩小再发送（默认 2000，0 表示不缩放）。 |
+| Test connection | 把一张写着数字的小图发给主模型和备用模型，显示它们能不能回答、能不能看图，或者具体的错误。 |
+| Maximum image size | 截图长边超过这个像素数就先等比缩小再发送（默认 2000，0 表示不缩放）。超过 1.5 MB 的文件，转成 JPEG 明显更小时就用 JPEG 发送；存进库里的图片不变。 |
 | Prompt | 发给模型的要求。默认要求按原文语言忠实转写，公式用 `$`/`$$`，表格用 Markdown。可以一键恢复默认。 |
 | Pseudocode prompt | “粘贴为伪代码”用的要求：可用哪些 `algorithmicx` 命令，过程名、调用、常量怎么写。 |
 | Figure prompt | “粘贴为图”的要求。Figure Suite 的语法手册会自动附在后面。 |
@@ -146,7 +147,7 @@ tree
 
 插入前会整理模型输出：`\( \)`、`\[ \]` 换成 `$`、`$$`；`$ x $` 改成 `$x$`（Obsidian 不渲染带空格的写法）；去掉包住整个回答的代码块和 `<think>` 推理内容；表格公式里的 `|` 换成不会拆开单元格的写法；去掉排版用的 HTML 标签。
 
-除了开着思考的图，请求都会要求模型不先推理直接作答（`thinking: disabled`，Gemini 为思考预算 0）；服务器不认这个参数时自动去掉再问。服务器繁忙、出错或回答为空时重试一次；90 秒（图 180 秒，开思考 240 秒）没有回答就放弃。
+除了开着思考的图，请求都会要求模型不先推理直接作答（`thinking: disabled`，Gemini 为思考预算 0）；服务器不认这个参数时自动去掉再问；关不掉思考的 Claude 模型改用低 effort。服务器繁忙、出错或回答为空时重试一次；90 秒（图 180 秒，开思考 240 秒）没有回答就放弃。
 
 ## 隐私与网络
 
