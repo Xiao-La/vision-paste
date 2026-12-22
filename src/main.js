@@ -145,8 +145,6 @@ function cursorInCode(editor) {
 
 const STRUCTURED_HTML = /<(?:h[1-6]|li|table|pre|strong|b|em|blockquote)\b/i;
 
-const KIND_LABEL = { markdown: 'text', pseudocode: 'pseudocode', figure: 'a figure', picture: 'a picture' };
-
 /** The image embed at the editor's cursor: { embed, line, text } or null. */
 function embedAtCursor(editor) {
   const cur = editor.getCursor('from');
@@ -164,34 +162,34 @@ class VisionPastePlugin extends Plugin {
 
     this.addCommand({
       id: 'paste-image-auto',
-      name: 'Paste clipboard image (detect type)',
+      name: T('Paste clipboard image (detect type)'),
       editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'auto', false),
     });
 
     this.addCommand({
       id: 'paste-image-as-markdown',
-      name: 'Paste clipboard image as Markdown',
+      name: T('Paste clipboard image as Markdown'),
       editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'markdown', false),
     });
 
     this.addCommand({
       id: 'paste-image-as-pseudocode',
-      name: 'Paste clipboard image as pseudocode (needs Pseudocode Suite)',
+      name: T('Paste clipboard image as pseudocode (needs Pseudocode Suite)'),
       editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'pseudocode', false),
     });
 
     this.addCommand({
       id: 'paste-image-as-figure',
-      name: 'Paste clipboard image as figure (needs Figure Suite)',
+      name: T('Paste clipboard image as figure (needs Figure Suite)'),
       editorCallback: (editor, ctx) => this.runImage(editor, ctx, 'figure', false),
     });
 
     // The same for an image already in the note, shown only when the cursor is on one.
     const embedCommands = [
-      ['auto', 'Transcribe image at cursor (detect type)'],
-      ['markdown', 'Transcribe image at cursor as Markdown'],
-      ['pseudocode', 'Transcribe image at cursor as pseudocode (needs Pseudocode Suite)'],
-      ['figure', 'Redraw image at cursor as figure (needs Figure Suite)'],
+      ['auto', T('Transcribe image at cursor (detect type)')],
+      ['markdown', T('Transcribe image at cursor as Markdown')],
+      ['pseudocode', T('Transcribe image at cursor as pseudocode (needs Pseudocode Suite)')],
+      ['figure', T('Redraw image at cursor as figure (needs Figure Suite)')],
     ];
     for (const [mode, name] of embedCommands) {
       this.addCommand({
@@ -207,7 +205,7 @@ class VisionPastePlugin extends Plugin {
 
     this.addCommand({
       id: 'retry-placeholder',
-      name: 'Retry leftover placeholder at cursor',
+      name: T('Retry leftover placeholder at cursor'),
       editorCheckCallback: (checking, editor, ctx) => {
         if (!this.leftoverAtCursor(editor)) return false;
         if (!checking) this.retryLeftover(editor, ctx);
@@ -217,41 +215,41 @@ class VisionPastePlugin extends Plugin {
 
     this.addCommand({
       id: 'clean-placeholders',
-      name: 'Remove leftover placeholders from all notes',
+      name: T('Remove leftover placeholders from all notes'),
       callback: () => this.cleanLeftovers(),
     });
 
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, info) => {
       const add = (to, title, icon, run) => to.addItem((item) => item.setTitle(title).setIcon(icon).setSection('clipboard').onClick(run));
       // What the cursor is on comes first; the rest is one item with a submenu.
-      if (this.leftoverAtCursor(editor)) add(menu, 'Retry this transcription', 'rotate-cw', () => this.retryLeftover(editor, info));
-      else if (embedAtCursor(editor)) add(menu, 'Transcribe this image (detect type)', 'scan-text', () => this.runImage(editor, info, 'auto', true));
+      if (this.leftoverAtCursor(editor)) add(menu, T('Retry this transcription'), 'rotate-cw', () => this.retryLeftover(editor, info));
+      else if (embedAtCursor(editor)) add(menu, T('Transcribe this image (detect type)'), 'scan-text', () => this.runImage(editor, info, 'auto', true));
       const paste = (to) => {
-        add(to, 'Paste image (detect type)', 'scan-text', () => this.runImage(editor, info, 'auto', false));
-        add(to, 'Paste image as Markdown', 'scan-text', () => this.runImage(editor, info, 'markdown', false));
-        add(to, 'Paste image as pseudocode (Pseudocode Suite)', 'square-code', () => this.runImage(editor, info, 'pseudocode', false));
-        add(to, 'Paste image as figure (Figure Suite)', 'shapes', () => this.runImage(editor, info, 'figure', false));
-        add(to, 'Paste AI chat text', 'clipboard-check', () => this.pasteAiText(editor));
+        add(to, T('Paste image (detect type)'), 'scan-text', () => this.runImage(editor, info, 'auto', false));
+        add(to, T('Paste image as Markdown'), 'scan-text', () => this.runImage(editor, info, 'markdown', false));
+        add(to, T('Paste image as pseudocode (Pseudocode Suite)'), 'square-code', () => this.runImage(editor, info, 'pseudocode', false));
+        add(to, T('Paste image as figure (Figure Suite)'), 'shapes', () => this.runImage(editor, info, 'figure', false));
+        add(to, T('Paste AI chat text'), 'clipboard-check', () => this.pasteAiText(editor));
       };
       let submenu = null;
       menu.addItem((item) => {
-        item.setTitle('Vision Paste').setIcon('scan-text').setSection('clipboard');
+        item.setTitle(T('Vision Paste')).setIcon('scan-text').setSection('clipboard');
         // Not in Obsidian's published API: without it the item pastes with "detect type".
         if (typeof item.setSubmenu === 'function') submenu = item.setSubmenu();
-        else item.setTitle('Paste image (detect type)').onClick(() => this.runImage(editor, info, 'auto', false));
+        else item.setTitle(T('Paste image (detect type)')).onClick(() => this.runImage(editor, info, 'auto', false));
       });
       if (submenu) paste(submenu);
     }));
 
     this.addCommand({
       id: 'paste-ai-text',
-      name: 'Paste text from an AI chat',
+      name: T('Paste text from an AI chat'),
       editorCallback: (editor) => this.pasteAiText(editor),
     });
 
     this.addCommand({
       id: 'fix-ai-formatting',
-      name: 'Fix AI chat formatting in selection or note',
+      name: T('Fix AI chat formatting in selection or note'),
       editorCallback: (editor) => this.fixFormatting(editor),
     });
 
@@ -308,12 +306,12 @@ class VisionPastePlugin extends Plugin {
     try {
       clip = await readClipboardText();
     } catch (err) {
-      new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      new Notice(T(`Vision Paste: ${err.message || err}`), 8000);
       return;
     }
     const out = clip ? this.convertText(clip, true) : '';
     if (!out) {
-      new Notice('There is no text on the clipboard.');
+      new Notice(T('There is no text on the clipboard.'));
       return;
     }
     editor.replaceSelection(out);
@@ -324,12 +322,12 @@ class VisionPastePlugin extends Plugin {
     const before = hasSelection ? editor.getSelection() : editor.getValue();
     const after = VP.fixAiMarkdown(before);
     if (after === before) {
-      new Notice('Nothing to fix.');
+      new Notice(T('Nothing to fix.'));
       return;
     }
     if (hasSelection) editor.replaceSelection(after);
     else editor.replaceRange(after, { line: 0, ch: 0 }, editor.offsetToPos(before.length));
-    new Notice(hasSelection ? 'Fixed the selection.' : 'Fixed the note.', 2000);
+    new Notice(T(hasSelection ? 'Fixed the selection.' : 'Fixed the note.'), 2000);
   }
 
   /** Whether another plugin is installed and turned on. */
@@ -349,9 +347,9 @@ class VisionPastePlugin extends Plugin {
   figureSuiteOrNotice() {
     const api = this.figureSuite();
     if (!api) {
-      new Notice(this.pluginEnabled('figure-suite')
+      new Notice(T(this.pluginEnabled('figure-suite')
         ? 'Redrawing as a figure needs Figure Suite 1.2.0 or later. Update it in Settings → Community plugins.'
-        : 'Redrawing as a figure needs the Figure Suite plugin. Install and enable it from Settings → Community plugins.', 8000);
+        : 'Redrawing as a figure needs the Figure Suite plugin. Install and enable it from Settings → Community plugins.'), 8000);
     }
     return api;
   }
@@ -485,7 +483,7 @@ class VisionPastePlugin extends Plugin {
     const left = this.leftoverAtCursor(editor);
     if (!left) return;
     if (left.embed < 0 && !(await readClipboardImage().catch(() => null))) {
-      new Notice('This placeholder stood for an image from the clipboard. Copy the image again, then retry.', 6000);
+      new Notice(T('This placeholder stood for an image from the clipboard. Copy the image again, then retry.'), 6000);
       return;
     }
     const now = this.leftoverAtCursor(editor);
@@ -515,8 +513,8 @@ class VisionPastePlugin extends Plugin {
         console.error('[vision-paste]', err);
       }
     }
-    new Notice((count ? `Removed ${count} leftover placeholder${count > 1 ? 's' : ''} from ${notes} note${notes > 1 ? 's' : ''}.` : 'No leftover placeholders found.')
-      + (failed ? ` ${failed} note(s) could not be read or changed.` : ''), 5000);
+    new Notice(T(count ? `Removed ${count} leftover placeholder${count > 1 ? 's' : ''} from ${notes} note${notes > 1 ? 's' : ''}.` : 'No leftover placeholders found.')
+      + (failed ? T(` ${failed} note(s) could not be read or changed.`) : ''), 5000);
   }
 
   /** Ask which kind of image this is. */
@@ -541,7 +539,7 @@ class VisionPastePlugin extends Plugin {
     }
     if (!source && think) {
       // Some models think until they run out of time or tokens; ask once more without thinking.
-      progress.setMessage('Redrawing the figure (without thinking)…');
+      progress.setMessage(T('Redrawing the figure (without thinking)…'));
       think = false;
       source = await ask(VP.figurePrompt(instruction, reference));
     }
@@ -555,7 +553,7 @@ class VisionPastePlugin extends Plugin {
     // Send the complaints back. Errors are always worth it, warnings only while the model is quick.
     for (let round = 0; round < (think ? 1 : VP.FIX_ROUNDS) && problems.length; round++) {
       if (!problems.some((e) => !e.warn) && Date.now() - started > 30000) break;
-      progress.setMessage('Fixing the figure source…');
+      progress.setMessage(T('Fixing the figure source…'));
       try {
         const retry = await ask(VP.figureRetryPrompt(instruction, reference, source, problems));
         const { next, left } = retry ? await better(retry) : {};
@@ -613,17 +611,17 @@ class VisionPastePlugin extends Plugin {
    */
   async compareInPanel(api, panel, image, source, problems) {
     if (!VP.checkKind(source)) return;
-    panel.status('Comparing with the image… You can already edit or insert the figure.');
+    panel.status(T('Comparing with the image… You can already edit or insert the figure.'));
     let checked = '';
     try {
       checked = await this.compareFigure(api, image, source, problems, VP.CHECK_SECONDS);
     } catch (err) {
       console.warn('[vision-paste] keeping the unchecked figure:', err);
     }
-    if (!checked) panel.status('The comparison with the image brought no result. Please check the figure yourself.');
-    else if (checked === source) panel.status('Compared with the image: nothing to correct.');
-    else if (!panel.propose(checked, 'Corrections from comparing with the image:') && panel.state() === 'saved') {
-      const notice = new Notice('Comparing with the image found corrections to the figure you inserted. Click to see the corrected version.', 15000);
+    if (!checked) panel.status(T('The comparison with the image brought no result. Please check the figure yourself.'));
+    else if (checked === source) panel.status(T('Compared with the image: nothing to correct.'));
+    else if (!panel.propose(checked, T('Corrections from comparing with the image:')) && panel.state() === 'saved') {
+      const notice = new Notice(T('Comparing with the image found corrections to the figure you inserted. Click to see the corrected version.'), 15000);
       (notice.messageEl || notice.noticeEl).addEventListener('click', () => api.open(checked), { once: true });
     }
   }
@@ -631,7 +629,7 @@ class VisionPastePlugin extends Plugin {
   /** For Figure Suite before 1.5.0, whose open panel cannot be updated: check graphs first, for a shorter time. */
   async compareFirst(api, image, source, problems, progress) {
     if (VP.checkKind(source) !== 'edges' || VP.figureParts(source).edges > 18) return source;
-    progress.setMessage('Comparing the edges with the image… Click to skip.');
+    progress.setMessage(T('Comparing the edges with the image… Click to skip.'));
     const skip = new Promise((resolve) => {
       (progress.messageEl || progress.noticeEl).addEventListener('click', () => resolve(''), { once: true });
     });
@@ -662,7 +660,7 @@ class VisionPastePlugin extends Plugin {
   async runImage(editor, ctx, mode, fromEmbed) {
     const s = this.settings;
     if (!VP.trimSlash(s.baseUrl) || !String(s.model).trim()) {
-      new Notice('Vision Paste: set the API base URL and model in the plugin settings first.');
+      new Notice(T('Vision Paste: set the API base URL and model in the plugin settings first.'));
       return;
     }
     let api = null;
@@ -680,26 +678,26 @@ class VisionPastePlugin extends Plugin {
       if (fromEmbed) {
         at = embedAtCursor(editor);
         if (!at) {
-          new Notice('Put the cursor on an image in the note, such as ![[screenshot.png]].');
+          new Notice(T('Put the cursor on an image in the note, such as ![[screenshot.png]].'));
           return;
         }
         image = await this.loadEmbedImage(at.embed, sourcePath);
       } else {
         blob = await readClipboardImage();
         if (!blob) {
-          new Notice('There is no image on the clipboard.');
+          new Notice(T('There is no image on the clipboard.'));
           return;
         }
         image = await prepareImage(blob, Number(s.maxSide) || 0);
       }
     } catch (err) {
-      new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      new Notice(T(`Vision Paste: ${err.message || err}`), 8000);
       return;
     }
 
     // Loading the image took a moment: the note may have changed, or another one may be open by now.
     if (!this.stillOpen(editor, ctx, file)) {
-      new Notice('Vision Paste: the note was closed before the image was ready.');
+      new Notice(T('Vision Paste: the note was closed before the image was ready.'));
       return;
     }
     if (at) {
@@ -709,7 +707,7 @@ class VisionPastePlugin extends Plugin {
         if (near != null) at.line = near;
       }
       if (!has(at.line)) {
-        new Notice('Vision Paste: the image is no longer in the note.');
+        new Notice(T('Vision Paste: the image is no longer in the note.'));
         return;
       }
     }
@@ -745,14 +743,14 @@ class VisionPastePlugin extends Plugin {
       }
       return e && { ...e, elsewhere: true };
     };
-    const inNote = (e) => (e.elsewhere ? ` (in ${file.basename})` : '');
+    const inNote = (e) => (e.elsewhere ? T(` (in ${file.basename})`) : '');
 
     // Keep a pasted picture as an image: saved like a normal paste, embedded at the placeholder.
     const putPicture = async () => {
       const link = await this.saveImage(blob, sourcePath);
       if (await settle(link)) return;
       await writeClipboardText(link);
-      new Notice('The placeholder was removed, so the link to the saved image was copied to the clipboard.');
+      new Notice(T('The placeholder was removed, so the link to the saved image was copied to the clipboard.'));
     };
 
     const started = Date.now();
@@ -768,16 +766,16 @@ class VisionPastePlugin extends Plugin {
       if (kind === 'picture') {
         if (at) {
           await settle(null);
-          new Notice('This is a drawing or photo that text cannot replace; the image stays as it is.', 5000);
+          new Notice(T('This is a drawing or photo that text cannot replace; the image stays as it is.'), 5000);
         } else {
           await putPicture();
-          new Notice(`Kept as ${KIND_LABEL.picture}: nothing in it to turn into text.`, 4000);
+          new Notice(T('Kept as a picture: nothing in it to turn into text.'), 4000);
         }
         return;
       }
 
       if (kind === 'figure') {
-        progress = new Notice(mode === 'auto' ? 'This looks like a figure; redrawing it…' : 'Redrawing the figure…', 0);
+        progress = new Notice(T(mode === 'auto' ? 'This looks like a figure; redrawing it…' : 'Redrawing the figure…'), 0);
         let result;
         try {
           result = await this.figureSource(api, image, progress);
@@ -786,7 +784,7 @@ class VisionPastePlugin extends Plugin {
           if (mode !== 'auto' || !blob) throw err;
           progress.hide();
           await putPicture();
-          new Notice(`Redrawing it as a figure failed, so the image was pasted as it is. ${err.message || err}`, 8000);
+          new Notice(T(`Redrawing it as a figure failed, so the image was pasted as it is. ${err.message || err}`), 8000);
           return;
         }
         const { errors, problems, thought } = result;
@@ -800,13 +798,13 @@ class VisionPastePlugin extends Plugin {
         if (errors.length && mode === 'auto' && blob) {
           // What Figure Suite cannot draw is better off as the picture it was.
           await putPicture();
-          new Notice('Figure Suite cannot draw this one properly, so the image was pasted as it is. "Paste clipboard image as figure" still opens the attempt.', 8000);
+          new Notice(T('Figure Suite cannot draw this one properly, so the image was pasted as it is. "Paste clipboard image as figure" still opens the attempt.'), 8000);
           return;
         }
         // Hand the spot over to Figure Suite: its Insert replaces the selection.
         const loc = await settle(null);
         if (loc && loc.elsewhere) {
-          new Notice(`You moved on from ${file.basename}: Insert puts the figure into the note that is open now.`, 8000);
+          new Notice(T(`You moved on from ${file.basename}: Insert puts the figure into the note that is open now.`), 8000);
         } else if (loc) {
           if (replaceEmbed && loc.embed >= 0) {
             editor.setSelection(editor.offsetToPos(loc.embed), editor.offsetToPos(loc.embed + at.text.length));
@@ -817,9 +815,9 @@ class VisionPastePlugin extends Plugin {
         }
         const panel = await api.open(source);
         if (compare && api.render && panel) this.compareInPanel(api, panel, image, source, problems);
-        new Notice(errors.length
+        new Notice(T(errors.length
           ? `Figure source ready in ${secs()} s; Figure Suite reports ${errors.length} problem(s) to fix in the panel.`
-          : `Figure source ready in ${secs()} s. Compare the preview with the image, then press Insert.`, 6000);
+          : `Figure source ready in ${secs()} s. Compare the preview with the image, then press Insert.`), 6000);
         return;
       }
 
@@ -827,23 +825,43 @@ class VisionPastePlugin extends Plugin {
       const answer = await this.askModel(image, pseudo ? (s.pseudoPrompt || VP.PSEUDOCODE_PROMPT) : s.prompt, { think: false });
       const markdown = pseudo ? VP.normalizePseudocode(answer.text) : VP.normalizeMarkdown(answer.text);
       if (!markdown) throw new Error(pseudo ? 'The model did not return pseudocode.' : 'The model returned no text.');
-      if (answer.truncated) new Notice('The answer stopped at the model\'s length limit, so the end is missing. Try a smaller part of the image.', 10000);
-      const placed = await settle(markdown);
+      if (answer.truncated) new Notice(T('The answer stopped at the model\'s length limit, so the end is missing. Try a smaller part of the image.'), 10000);
+      const took = secs();
+      let result = markdown;
+      if (s.reviewResult) {
+        const review = new ReviewModal(this.app, {
+          image, text: markdown, title: T(pseudo ? 'Check the pseudocode' : 'Check the transcription'), sourcePath, canKeepImage: !!blob,
+        });
+        review.open();
+        const choice = await review.result;
+        if (choice.image) {
+          await putPicture();
+          return;
+        }
+        if (choice.text == null) {
+          await settle(null);
+          const notice = new Notice(T('Nothing was inserted. Click to copy the result instead.'), 8000);
+          (notice.messageEl || notice.noticeEl).addEventListener('click', () => writeClipboardText(choice.dropped), { once: true });
+          return;
+        }
+        result = choice.text;
+      }
+      const placed = await settle(result);
       if (!placed) {
-        await writeClipboardText(markdown);
-        new Notice('The placeholder was removed, so the result was copied to the clipboard.');
+        await writeClipboardText(result);
+        new Notice(T('The placeholder was removed, so the result was copied to the clipboard.'));
         return;
       }
-      const what = mode === 'auto' ? `Read as ${KIND_LABEL[kind]}` : (pseudo ? 'Pseudocode inserted' : 'Image transcribed');
+      const what = T(mode === 'auto' ? (pseudo ? 'Read as pseudocode' : 'Read as text') : (pseudo ? 'Pseudocode inserted' : 'Image transcribed'));
       if (pseudo && !this.pluginEnabled('pseudocode-suite')) {
-        new Notice(`${what} in ${secs()} s${inNote(placed)}. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`, 8000);
+        new Notice(T(`${what} in ${took} s${inNote(placed)}. Install and enable the Pseudocode Suite plugin to see it typeset; without it the block shows as plain code.`), 8000);
       } else {
-        new Notice(`${what} in ${secs()} s${inNote(placed)}.`, mode === 'auto' ? 3000 : 2000);
+        new Notice(T(`${what} in ${took} s${inNote(placed)}.`), mode === 'auto' ? 3000 : 2000);
       }
     } catch (err) {
       if (progress) progress.hide();
       await settle(null);
-      new Notice(`Vision Paste: ${err.message || err}`, 8000);
+      new Notice(T(`Vision Paste: ${err.message || err}`), 8000);
       console.error('[vision-paste]', err);
     } finally {
       this.waiting.delete(tag);
@@ -864,36 +882,36 @@ class VisionPasteSettingTab extends PluginSettingTab {
     const save = () => this.plugin.saveSettings();
 
     containerEl.createEl('p', {
-      text: 'Copy a screenshot, then run one of the "Paste clipboard image …" commands (bind hotkeys in Settings → Hotkeys) '
+      text: T('Copy a screenshot, then run one of the "Paste clipboard image …" commands (bind hotkeys in Settings → Hotkeys) '
         + 'or use the editor\'s right-click menu; for an image already in a note, put the cursor on it and run "Transcribe image at cursor …". '
         + 'The image is sent to the vision model set up below. '
         + 'Pseudocode needs the Pseudocode Suite plugin and figures need the Figure Suite plugin; "detect type" only picks them when they are enabled. '
-        + 'It pastes photos and drawings it cannot turn into text as ordinary images.',
+        + 'It pastes photos and drawings it cannot turn into text as ordinary images.'),
       cls: 'setting-item-description',
     });
 
-    new Setting(containerEl).setName('Pasting from AI chats').setHeading();
+    new Setting(containerEl).setName(T('Pasting from AI chats')).setHeading();
 
     new Setting(containerEl)
-      .setName('Keep formulas when pasting from web pages')
-      .setDesc('Select an answer in ChatGPT, DeepSeek, Claude, Gemini, Qwen, Doubao, Zhihu and the like, copy it and paste it as usual: '
-        + 'formulas arrive as $…$ and $$…$$ LaTeX instead of garbled text. Works offline; pages that keep no formula source (such as Kimi) cannot be recovered.')
+      .setName(T('Keep formulas when pasting from web pages'))
+      .setDesc(T('Select an answer in ChatGPT, DeepSeek, Claude, Gemini, Qwen, Doubao, Zhihu and the like, copy it and paste it as usual: '
+        + 'formulas arrive as $…$ and $$…$$ LaTeX instead of garbled text. Works offline; pages that keep no formula source (such as Kimi) cannot be recovered.'))
       .addToggle((t) => t.setValue(s.pasteMath).onChange(async (v) => { s.pasteMath = v; await save(); }));
 
     new Setting(containerEl)
-      .setName('Fix AI Markdown on every paste')
-      .setDesc('Also fix text copied with a chat\'s copy button when pasting as usual: \\( \\) and \\[ \\] math, citation markers, '
-        + 'bold ending in punctuation. Off: use "Paste text from an AI chat" or "Fix AI chat formatting" instead.')
+      .setName(T('Fix AI Markdown on every paste'))
+      .setDesc(T('Also fix text copied with a chat\'s copy button when pasting as usual: \\( \\) and \\[ \\] math, citation markers, '
+        + 'bold ending in punctuation. Off: use "Paste text from an AI chat" or "Fix AI chat formatting" instead.'))
       .addToggle((t) => t.setValue(s.fixOnPaste).onChange(async (v) => { s.fixOnPaste = v; await save(); }));
 
-    new Setting(containerEl).setName('Vision model').setHeading();
+    new Setting(containerEl).setName(T('Vision model')).setHeading();
 
     const preset = VP.presetFor(s);
     new Setting(containerEl)
-      .setName('Preset')
-      .setDesc('Fills in the API format and base URL for a common provider.')
+      .setName(T('Preset'))
+      .setDesc(T('Fills in the API format and base URL for a common provider.'))
       .addDropdown((d) => {
-        d.addOption('', 'Custom');
+        d.addOption('', T('Custom'));
         for (const p of VP.PRESETS) d.addOption(p.id, p.name);
         d.setValue(preset ? preset.id : '');
         d.onChange(async (id) => {
@@ -907,10 +925,10 @@ class VisionPasteSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName('API format')
-      .setDesc('Most providers and local servers (Ollama, LM Studio, gateways) speak the OpenAI format.')
+      .setName(T('API format'))
+      .setDesc(T('Most providers and local servers (Ollama, LM Studio, gateways) speak the OpenAI format.'))
       .addDropdown((d) => {
-        for (const [id, name] of Object.entries(VP.FORMATS)) d.addOption(id, name);
+        for (const [id, name] of Object.entries(VP.FORMATS)) d.addOption(id, T(name));
         d.setValue(s.format);
         d.onChange(async (v) => { s.format = v; await save(); this.display(); });
       });
@@ -921,49 +939,49 @@ class VisionPasteSettingTab extends PluginSettingTab {
       gemini: 'e.g. https://generativelanguage.googleapis.com/v1beta — requests go to {base}/models/{model}:generateContent',
     }[s.format];
     new Setting(containerEl)
-      .setName('Base URL')
-      .setDesc(urlHint)
+      .setName(T('Base URL'))
+      .setDesc(T(urlHint))
       .addText((t) => t.setPlaceholder('https://…').setValue(s.baseUrl).onChange(async (v) => { s.baseUrl = v; await save(); }));
 
     new Setting(containerEl)
-      .setName('API key')
-      .setDesc('Stored in this plugin\'s data.json in your vault. Leave empty for local servers that need none.')
+      .setName(T('API key'))
+      .setDesc(T('Stored in this plugin\'s data.json in your vault. Leave empty for local servers that need none.'))
       .addText((t) => {
         t.inputEl.type = 'password';
         t.setValue(s.apiKey).onChange(async (v) => { s.apiKey = v; await save(); });
       });
 
     new Setting(containerEl)
-      .setName('Model')
-      .setDesc('A model that accepts images, as the provider names it.')
+      .setName(T('Model'))
+      .setDesc(T('A model that accepts images, as the provider names it.'))
       .addText((t) => t.setValue(s.model).onChange(async (v) => { s.model = v; await save(); }));
 
     new Setting(containerEl)
-      .setName('Backup model')
-      .setDesc('Optional, at the same base URL. Asked as well when the model above fails or is slow to answer (6 seconds for detecting the type, '
-        + '12 for text, 20 for figures); whichever answers first is used. Slow answers are then paid for twice.')
+      .setName(T('Backup model'))
+      .setDesc(T('Optional, at the same base URL. Asked as well when the model above fails or is slow to answer (6 seconds for detecting the type, '
+        + '12 for text, 20 for figures); whichever answers first is used. Slow answers are then paid for twice.'))
       .addText((t) => t.setValue(s.backupModel).onChange(async (v) => { s.backupModel = v; await save(); }));
 
     const test = new Setting(containerEl)
-      .setName('Test connection')
-      .setDesc('Sends a small picture of a number to the model (and the backup model) and checks that it is read. Costs one short request each.')
-      .addButton((b) => b.setButtonText('Test').onClick(async () => {
-        b.setDisabled(true).setButtonText('Testing…');
+      .setName(T('Test connection'))
+      .setDesc(T('Sends a small picture of a number to the model (and the backup model) and checks that it is read. Costs one short request each.'))
+      .addButton((b) => b.setButtonText(T('Test')).onClick(async () => {
+        b.setDisabled(true).setButtonText(T('Testing…'));
         results.empty();
         const line = (text, ok) => results.createDiv({ text, cls: ok ? 'vision-paste-ok' : 'vision-paste-failed' });
         try {
-          for (const r of await this.plugin.testConnection()) line(`${r.model}: ${r.text}`, r.ok);
+          for (const r of await this.plugin.testConnection()) line(`${r.model}: ${T(r.text)}`, r.ok);
         } catch (err) {
-          line(err.message || String(err), false);
+          line(T(err.message || String(err)), false);
         }
-        b.setDisabled(false).setButtonText('Test');
+        b.setDisabled(false).setButtonText(T('Test'));
       }));
     const results = test.infoEl.createDiv({ cls: 'vision-paste-test', attr: { 'aria-live': 'polite' } });
 
     new Setting(containerEl)
-      .setName('Maximum image size')
-      .setDesc('Longer side in pixels. Larger screenshots are scaled down before sending; 0 keeps their size. '
-        + 'Files above 1.5 MB are sent as JPEG when that is clearly smaller. Images saved in the vault are never changed.')
+      .setName(T('Maximum image size'))
+      .setDesc(T('Longer side in pixels. Larger screenshots are scaled down before sending; 0 keeps their size. '
+        + 'Files above 1.5 MB are sent as JPEG when that is clearly smaller. Images saved in the vault are never changed.'))
       .addText((t) => t.setValue(String(s.maxSide)).onChange(async (v) => {
         const n = parseInt(v, 10);
         s.maxSide = Number.isFinite(n) && n >= 0 ? n : VP.DEFAULT_SETTINGS.maxSide;
@@ -971,9 +989,9 @@ class VisionPasteSettingTab extends PluginSettingTab {
       }));
 
     new Setting(containerEl)
-      .setName('Prompt')
-      .setDesc('What the model is asked to do with the image. A drawing next to the text is left out and marked [figure].')
-      .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
+      .setName(T('Prompt'))
+      .setDesc(T('What the model is asked to do with the image. A drawing next to the text is left out and marked [figure].'))
+      .addExtraButton((b) => b.setIcon('reset').setTooltip(T('Restore the default prompt')).onClick(async () => {
         s.prompt = VP.DEFAULT_PROMPT;
         await save();
         this.display();
@@ -984,36 +1002,42 @@ class VisionPasteSettingTab extends PluginSettingTab {
     area.addEventListener('change', async () => { s.prompt = area.value; await save(); });
 
     new Setting(containerEl)
-      .setName('Images already in a note')
-      .setDesc('What "Transcribe image at cursor" does with the image: keep it and put the result below, or replace it with the result. '
-        + 'For figures, "replace" means Figure Suite\'s Insert replaces the image.')
+      .setName(T('Images already in a note'))
+      .setDesc(T('What "Transcribe image at cursor" does with the image: keep it and put the result below, or replace it with the result. '
+        + 'For figures, "replace" means Figure Suite\'s Insert replaces the image.'))
       .addDropdown((d) => d
-        .addOption('below', 'Keep the image, result below')
-        .addOption('replace', 'Replace the image')
+        .addOption('below', T('Keep the image, result below'))
+        .addOption('replace', T('Replace the image'))
         .setValue(s.embedAction)
         .onChange(async (v) => { s.embedAction = v; await save(); }));
+
+    new Setting(containerEl)
+      .setName(T('Check the result before inserting'))
+      .setDesc(T('Show the image and the result side by side first, where the result can be corrected. Useful for screenshots with many formulas. '
+        + 'Figures always open in Figure Suite\'s panel first.'))
+      .addToggle((t) => t.setValue(s.reviewResult).onChange(async (v) => { s.reviewResult = v; await save(); }));
 
     const requirement = (id, name, minVersion) => {
       const plugins = this.app.plugins;
       const loaded = plugins && typeof plugins.getPlugin === 'function' ? plugins.getPlugin(id) : null;
-      if (!this.plugin.pluginEnabled(id)) return `${name} is not enabled: install it from Settings → Community plugins, then turn it on.`;
+      if (!this.plugin.pluginEnabled(id)) return T(`${name} is not enabled: install it from Settings → Community plugins, then turn it on.`);
       if (minVersion && !(loaded && loaded.api && loaded.api.version >= 1)) {
         const current = loaded && loaded.manifest ? ` ${loaded.manifest.version}` : '';
-        return `${name}${current} is enabled, but version ${minVersion} or later is needed: update it in Settings → Community plugins.`;
+        return T(`${name}${current} is enabled, but version ${minVersion} or later is needed: update it in Settings → Community plugins.`);
       }
-      return `${name} is enabled.`;
+      return T(`${name} is enabled.`);
     };
 
     new Setting(containerEl)
-      .setName('Pseudocode (needs Pseudocode Suite)')
-      .setDesc(`"Paste clipboard image as pseudocode" inserts a pseudo code block in the format of the Pseudocode Suite plugin, `
-        + `which renders it in textbook style; without that plugin the block shows as plain code. ${requirement('pseudocode-suite', 'Pseudocode Suite')}`)
+      .setName(T('Pseudocode (needs Pseudocode Suite)'))
+      .setDesc(T(`"Paste clipboard image as pseudocode" inserts a pseudo code block in the format of the Pseudocode Suite plugin, `
+        + `which renders it in textbook style; without that plugin the block shows as plain code. ${requirement('pseudocode-suite', 'Pseudocode Suite')}`))
       .setHeading();
 
     new Setting(containerEl)
-      .setName('Pseudocode prompt')
-      .setDesc('What the model is asked to do for pseudocode.')
-      .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
+      .setName(T('Pseudocode prompt'))
+      .setDesc(T('What the model is asked to do for pseudocode.'))
+      .addExtraButton((b) => b.setIcon('reset').setTooltip(T('Restore the default prompt')).onClick(async () => {
         s.pseudoPrompt = VP.PSEUDOCODE_PROMPT;
         await save();
         this.display();
@@ -1024,16 +1048,16 @@ class VisionPasteSettingTab extends PluginSettingTab {
     pseudoArea.addEventListener('change', async () => { s.pseudoPrompt = pseudoArea.value; await save(); });
 
     new Setting(containerEl)
-      .setName('Figures (needs Figure Suite 1.2.0 or later)')
-      .setDesc(`"Paste clipboard image as figure" redraws a screenshot of an array, tree, graph, table, automaton, plot… as Figure Suite source `
+      .setName(T('Figures (needs Figure Suite 1.2.0 or later)'))
+      .setDesc(T(`"Paste clipboard image as figure" redraws a screenshot of an array, tree, graph, table, automaton, plot… as Figure Suite source `
         + `and opens it in Figure Suite's panel; check the preview and press Insert. It does nothing without that plugin. `
-        + `${requirement('figure-suite', 'Figure Suite', '1.2.0')}`)
+        + `${requirement('figure-suite', 'Figure Suite', '1.2.0')}`))
       .setHeading();
 
     new Setting(containerEl)
-      .setName('Figure prompt')
-      .setDesc('What the model is asked to do for figures. Figure Suite\'s syntax reference is added after it automatically.')
-      .addExtraButton((b) => b.setIcon('reset').setTooltip('Restore the default prompt').onClick(async () => {
+      .setName(T('Figure prompt'))
+      .setDesc(T('What the model is asked to do for figures. Figure Suite\'s syntax reference is added after it automatically.'))
+      .addExtraButton((b) => b.setIcon('reset').setTooltip(T('Restore the default prompt')).onClick(async () => {
         s.figurePrompt = VP.FIGURE_PROMPT;
         await save();
         this.display();
@@ -1044,15 +1068,15 @@ class VisionPasteSettingTab extends PluginSettingTab {
     figureArea.addEventListener('change', async () => { s.figurePrompt = figureArea.value; await save(); });
 
     new Setting(containerEl)
-      .setName('Let the model think first')
-      .setDesc('Can help with dense graphs, but takes much longer, and some models think until they run out of time. '
-        + 'If that happens, the figure is asked for once more without thinking. Sent as Anthropic "thinking" or Gemini "thinkingConfig"; OpenAI-compatible APIs decide this through the model you choose.')
+      .setName(T('Let the model think first'))
+      .setDesc(T('Can help with dense graphs, but takes much longer, and some models think until they run out of time. '
+        + 'If that happens, the figure is asked for once more without thinking. Sent as Anthropic "thinking" or Gemini "thinkingConfig"; OpenAI-compatible APIs decide this through the model you choose.'))
       .addToggle((t) => t.setValue(s.figureThinking).onChange(async (v) => { s.figureThinking = v; await save(); }));
 
     new Setting(containerEl)
-      .setName('Compare figures with the image')
-      .setDesc('After the figure opens in the panel, the drawing is compared with the image once more, with thinking, and corrected in place. '
-        + 'This goes on in the background for 10 seconds to 2½ minutes; you can edit or insert the figure meanwhile. It costs a second, longer request. Needs Figure Suite 1.5.0 or later.')
+      .setName(T('Compare figures with the image'))
+      .setDesc(T('After the figure opens in the panel, the drawing is compared with the image once more, with thinking, and corrected in place. '
+        + 'This goes on in the background for 10 seconds to 2½ minutes; you can edit or insert the figure meanwhile. It costs a second, longer request. Needs Figure Suite 1.5.0 or later.'))
       .addToggle((t) => t.setValue(s.figureCheck).onChange(async (v) => { s.figureCheck = v; await save(); }));
   }
 }

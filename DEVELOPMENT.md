@@ -10,13 +10,17 @@ vision-paste/
 ├── versions.json      ← 插件版本 → 最低 Obsidian 版本
 ├── build.py           ← 拼接 src/ → main.js，复制 styles.css
 ├── src/
+│   ├── i18n.js        ← 界面语言：T('英文') 在中文界面下给出 zh.js 里的译文
+│   ├── zh.js          ← 中文界面文字（test-i18n.js 检查没有遗漏）
 │   ├── core.js        ← 预设、三种 API 的请求构造与响应解析、Markdown / 伪代码 / AI 文本整理（不依赖 Obsidian）
 │   ├── clip.js        ← 剪贴板 HTML：取出公式源码、去掉复制按钮（需要 DOM）
+│   ├── review.js      ← 插入前检查：原图和结果并排
 │   ├── main.js        ← 插件入口（命令、右键菜单、剪贴板、设置页）
 │   └── styles.css
 └── tests/
     ├── test-core.js   ← 离线测试，CI 也跑
     ├── test-main.js   ← 用假的 Obsidian 跑识别流程（等待时切换、关闭、编辑笔记），CI 也跑
+    ├── test-i18n.js   ← 每条界面文字都有中文，CI 也跑
     ├── test-clip.js   ← 剪贴板 HTML 的测试，需要 jsdom（不进 CI）
     └── live.js        ← 用真实 API 识别一张图（不进 CI）
 ```
@@ -27,6 +31,7 @@ vision-paste/
 python3 build.py
 node tests/test-core.js
 node tests/test-main.js
+node tests/test-i18n.js
 npm install --no-save jsdom && node tests/test-clip.js   # 改了 clip.js 时；也可以用 JSDOM=<jsdom 路径>
 ```
 

@@ -16,6 +16,8 @@ The image is transcribed by a vision model of your choice, through any of the co
 
 [中文说明](README.zh-CN.md)
 
+The interface follows Obsidian's language: English, or Chinese when Obsidian runs in Chinese.
+
 ## Requirements
 
 | Feature | Needs |
@@ -157,6 +159,7 @@ Code blocks, inline code and front matter are never changed, and nothing happens
 | Let the model think first | For figures; off by default. |
 | Compare figures with the image | On by default: after the figure has opened in the panel, it is compared with the image once more, with thinking, for at most 2½ minutes, and corrected. Needs Figure Suite 1.5.0 or later; with an older one only graphs with 7 to 18 edges are compared, before the panel opens. |
 | Images already in a note | For **Transcribe image at cursor**: keep the image and put the result below it (default), or replace the image. |
+| Check the result before inserting | Off by default. For text and pseudocode: show the image and the result side by side first, where you can correct the source, insert it, discard it, or (for a pasted screenshot) keep the image instead. |
 
 The answer is cleaned up before it is inserted: `\( \)` and `\[ \]` become `$` and `$$`, `$ x $` becomes `$x$` (Obsidian does not render the padded form), a code fence around the whole answer and `<think>` blocks are removed, `|` inside table formulas is written so that it does not split the cell, and page layout tags are dropped.
 

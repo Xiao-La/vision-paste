@@ -28,11 +28,14 @@ const {
   requestUrl,
   arrayBufferToBase64,
   htmlToMarkdown,
+  Modal,
+  Component,
+  MarkdownRenderer,
 } = require('obsidian');
 
 """
 
-ORDER = ["core.js", "clip.js", "main.js"]
+ORDER = ["i18n.js", "zh.js", "core.js", "clip.js", "review.js", "main.js"]
 
 
 def main():

@@ -179,6 +179,7 @@ VP.DEFAULT_SETTINGS = {
   figureThinking: false,
   figureCheck: true, // compare the figure with the image again, with thinking, while the panel is open
   embedAction: 'below',
+  reviewResult: false, // show the image and the result side by side before inserting
   pasteMath: true,
   fixOnPaste: false,
 };

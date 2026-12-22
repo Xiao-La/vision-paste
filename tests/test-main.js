@@ -12,12 +12,14 @@ function eq(got, want, label) {
 }
 
 const notices = [];
+const reviews = [];
 let respond;
 class Base { constructor(app) { this.app = app; } }
 const obsidian = {
   Plugin: Base,
   PluginSettingTab: Base,
   Setting: Base,
+  Modal: class extends Base { open() { reviews.push(this); } },
   Notice: class { constructor(text) { notices.push(text); } setMessage() {} hide() {} },
   requestUrl: () => new Promise((resolve) => { respond = (text) => resolve(text == null ? { status: 401, json: null, text: 'no' } : { status: 200, json: { choices: [{ message: { content: text } }] }, text: '' }); }),
   arrayBufferToBase64: () => 'AAAA',
@@ -48,7 +50,7 @@ function makeEditor(text) {
 }
 
 /** Run "transcribe the image at the cursor"; `meanwhile` happens between the request and the answer. */
-async function run(text, meanwhile, answer = 'read text') {
+async function run(text, meanwhile, answer = 'read text', review = null) {
   notices.length = 0;
   const editor = makeEditor(text);
   const file = { path: 'a.md', basename: 'a', extension: 'md' };
@@ -71,6 +73,11 @@ async function run(text, meanwhile, answer = 'read text') {
   for (let i = 0; i < 50 && !respond; i++) await new Promise((r) => { setTimeout(r, 1); });
   meanwhile({ editor, ctx, disk });
   respond(answer);
+  if (review) {
+    plugin.settings.reviewResult = true;
+    for (let i = 0; i < 50 && !reviews.length; i++) await new Promise((r) => { setTimeout(r, 1); });
+    review(reviews.pop(), editor);
+  }
   await done;
   return { editor: editor.text, disk: disk.text, notice: notices.join(' | ') };
 }
@@ -92,6 +99,13 @@ process.exitCode = 1; // until every step below has run
 
   r = await run('see ![[p.png]] end', ({ editor, ctx, disk }) => { disk.text = editor.text; ctx.file = { path: 'b.md' }; editor.text = 'other note'; }, null);
   eq([r.editor, r.disk], ['other note', 'see ![[p.png]] end'], 'a failure takes the placeholder out of the file');
+
+  // checking the result first
+  let seen = null;
+  r = await run('see ![[p.png]] end', () => {}, 'read text', (modal, e) => { seen = [modal.options.text, /⏳/.test(e.text), modal.options.canKeepImage]; modal.resolve({ text: 'corrected' }); });
+  eq([seen, r.editor], [['read text', true, false], 'see corrected end'], 'review: nothing is inserted before the answer, then the corrected text');
+  r = await run('see ![[p.png]] end', () => {}, 'read text', (modal) => modal.resolve({ dropped: 'read text' }));
+  eq([r.editor, /Nothing was inserted/.test(r.notice)], ['see ![[p.png]] end', true], 'review: discarded, the note is as before');
 
   // leftover placeholders
   const tag = '⏳ Transcribing image… (abc)';
