@@ -61,6 +61,7 @@ class ReviewModal extends Modal {
   }
 
   async draw() {
+    const turn = this.turn = (this.turn || 0) + 1;
     const component = new Component();
     component.load();
     const holder = createDiv();
@@ -69,12 +70,15 @@ class ReviewModal extends Modal {
     } catch (err) {
       holder.setText(String((err && err.message) || err));
     }
+    if (this.closed || turn !== this.turn) { // closed, or the text has changed again meanwhile
+      component.unload();
+      return;
+    }
     const { scrollTop } = this.preview;
     this.preview.replaceChildren(...holder.childNodes);
     this.preview.scrollTop = scrollTop;
     if (this.component) this.component.unload();
     this.component = component;
-    if (this.closed) component.unload();
   }
 
   onClose() {
