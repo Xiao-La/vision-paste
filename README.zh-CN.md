@@ -1,5 +1,11 @@
 # Vision Paste
 
+**给公式笔记用的图片识别：贴进截图，得到 Markdown 和 LaTeX。** 视觉模型由你选择；从 ChatGPT 等 AI 对话粘贴回答时，公式也能完整保留（这部分不需要 API）。
+
+![把一页贝叶斯定理的幻灯片粘贴进 Obsidian 笔记，变成标题、行内公式、独立公式和表格](docs/demo.gif)
+
+[English](README.md)
+
 把课件、课本或公式的截图粘贴成 Markdown：行内公式 `$…$`，独立公式 `$$…$$`，表格转成 Markdown 表格，直接插入到光标处。
 
 算法截图（CLRS 风格伪代码、LaTeX `algorithmic`，或 Python、C、Java 等代码）还可以粘贴成 [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) 插件的 ` ```pseudo ` 代码块；数组、树、图、自动机、表格的截图可以重画成 [Figure Suite](https://community.obsidian.md/plugins/figure-suite) 插件里可编辑的图。
@@ -13,8 +19,6 @@
 - **OpenAI 兼容**（chat completions）：OpenAI、OpenRouter、DeepSeek、通义千问（阿里云百炼）、智谱 GLM、Kimi，以及 Ollama、LM Studio 等本地服务和各类 API 网关。
 - **Anthropic**（messages）：Claude。
 - **Google Gemini**（generateContent）。
-
-[English](README.md)
 
 界面语言跟随 Obsidian：中文界面下，命令、菜单和设置都显示中文。本文用英文名称指代它们。
 

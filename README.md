@@ -1,5 +1,11 @@
 # Vision Paste
 
+**Image OCR for math notes: screenshot in, Markdown and LaTeX out.** Works with the vision model you choose, and also keeps formulas intact when you paste answers from ChatGPT and other AI chats (no API needed for that part).
+
+![A slide on Bayes' theorem is pasted into an Obsidian note and becomes a heading, inline math, a display equation and a table](docs/demo.gif)
+
+[中文说明](README.zh-CN.md)
+
 Paste a screenshot of lecture slides, a textbook page or a formula, and get Markdown with LaTeX math at the cursor: `$…$` inline, `$$…$$` for display equations, tables as Markdown tables.
 
 A screenshot of an algorithm (CLRS-style pseudocode, LaTeX `algorithmic`, or code in Python, C, Java…) can also be pasted as a ` ```pseudo ` block for the [Pseudocode Suite](https://community.obsidian.md/plugins/pseudocode-suite) plugin, and a screenshot of an array, tree, graph, automaton or table can be redrawn as an editable figure in the [Figure Suite](https://community.obsidian.md/plugins/figure-suite) plugin.
@@ -13,8 +19,6 @@ The image is transcribed by a vision model of your choice, through any of the co
 - **OpenAI compatible** (chat completions): OpenAI, OpenRouter, DeepSeek, Qwen (Alibaba Cloud Model Studio), Zhipu GLM, Moonshot Kimi, local servers such as Ollama and LM Studio, and API gateways.
 - **Anthropic** (messages): Claude.
 - **Google Gemini** (generateContent).
-
-[中文说明](README.zh-CN.md)
 
 The interface follows Obsidian's language: English, or Chinese when Obsidian runs in Chinese.
 
