@@ -1,7 +1,7 @@
 {
   "id": "vision-paste",
   "name": "Vision Paste",
-  "version": "1.10.1",
+  "version": "1.10.2",
   "minAppVersion": "1.5.7",
   "description": "Paste screenshots as Markdown and LaTeX: image OCR for equations, tables, pseudocode and figures through any vision API. Also keeps formulas intact when pasting from ChatGPT and other AI chats.",
   "author": "xiao-la",
